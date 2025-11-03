@@ -1,313 +1,312 @@
-# main.py
-# Demo Actividad 1 — Stickman procedural (polígonos) en PyOpenGL + Pygame.
-# - Animación: Walk a 30 FPS (fijo) + render a 60 FPS
-# - Cámara 3ª persona alta e inclinada
-# - Controles: WASD (ESC para salir)
-# Dependencias: pip install pygame PyOpenGL PyOpenGL_accelerate
+# /main.py
+"""
+juego_agentes: bosque 3D, jugador FSM, llaves, asesino IA (Julia via PyJulia / fallback Python).
+Controles: W/A/S/D, Shift para correr, ESC para salir.
 
+Requisitos:
+  pip install pygame PyOpenGL PyOpenGL_accelerate julia
+  python -c "import julia; julia.install()"
+Ejecución con Julia (Anaconda-friendly):
+  python-jl main.py
+"""
 import math
+import random
 import sys
+import os
+from pathlib import Path
+from dataclasses import dataclass
+from typing import List, Tuple
+
 import pygame
-from pygame.locals import *
+from pygame.locals import DOUBLEBUF, OPENGL, QUIT, KEYDOWN, K_ESCAPE, K_w, K_a, K_s, K_d, K_LSHIFT
 from OpenGL.GL import *
 from OpenGL.GLU import *
 
-# ---------- Config ventana y cámara ----------
-WIN_W, WIN_H = 1920, 1080
-ANIM_FPS = 30.0            # animación fija
-RENDER_FPS = 60            # render (target)
+# --- asegurar que 'ai/' sea importable aunque python-jl cambie el cwd ---
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+JL_FILE = str((ROOT / "ai" / "asesino.jl").resolve())
 
-# Cámara 3ª persona (ajusta a gusto)
-CAM_DIST   = 8.0                    # distancia detrás del jugador
-CAM_PITCH  = math.radians(35.0)     # inclinación (30–45°)
-CAM_HEIGHT = 2.2                    # elevación extra
-CAM_FOV    = 55.0
+# ---------------- Config ----------------
+WIN_W, WIN_H = 1280, 720
+ANIM_FPS = 30.0
+RENDER_FPS = 60.0
 
-# ---------- Utilidades ----------
-def clamp(x, a, b):
-    return max(a, min(b, x))
+CAM_DIST = 8.0
+CAM_PITCH = math.radians(35.0)
+CAM_HEIGHT = 2.2
 
-def length2(x, z):
-    return math.sqrt(x*x + z*z)
+WORLD_HALF = 40.0
+TREE_COUNT = 180
+TREE_SEED = 12345
 
-# ---------- Primitiva: caja con normales ----------
-def draw_box(w=1.0, h=1.0, d=1.0):
-    hw, hh, hd = w/2.0, h/2.0, d/2.0
+PLAYER_MAX_SPEED = 3.0
+PLAYER_RUN_SPEED = 5.0
+PLAYER_ACCEL = 8.0
+PLAYER_DECEL = 10.0
+PLAYER_TURN_RATE = 150.0
+PLAYER_RADIUS = 0.35
+
+ASSASSIN_MAX_SPEED = 4.0
+ASSASSIN_RUN_SPEED = 6.0
+ASSASSIN_ACCEL = 7.0
+ASSASSIN_TURN_RATE = 120.0
+ASSASSIN_RADIUS = 0.4
+ASSASSIN_HIT_RANGE = 1.1
+
+KEY_PICKUP_RADIUS = 0.8
+KEY_ROT_SPEED = 60.0
+
+ROUND_TIME = 120.0
+
+# ---------------- Utils ----------------
+def clamp(v: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, v))
+
+def wrap_angle_deg(a: float) -> float:
+    return (a + 180.0) % 360.0 - 180.0
+
+def yaw_to_vec(yaw_deg: float) -> Tuple[float, float]:
+    r = math.radians(yaw_deg)
+    return math.sin(r), math.cos(r)
+
+def dist_xz(a, b) -> float:
+    return math.hypot(a[0]-b[0], a[2]-b[2])
+
+# ---------------- GL helpers ----------------
+_quadric = None
+def quadric():
+    global _quadric
+    if _quadric is None:
+        _quadric = gluNewQuadric()
+        gluQuadricNormals(_quadric, GLU_SMOOTH)
+    return _quadric
+
+def glut_box():
     glBegin(GL_QUADS)
-    # +X
-    glNormal3f(1,0,0)
-    glVertex3f(hw,-hh,-hd); glVertex3f(hw,-hh, hd); glVertex3f(hw, hh, hd); glVertex3f(hw, hh,-hd)
-    # -X
-    glNormal3f(-1,0,0)
-    glVertex3f(-hw,-hh, hd); glVertex3f(-hw,-hh,-hd); glVertex3f(-hw, hh,-hd); glVertex3f(-hw, hh, hd)
-    # +Y
-    glNormal3f(0,1,0)
-    glVertex3f(-hw, hh,-hd); glVertex3f(hw, hh,-hd); glVertex3f(hw, hh, hd); glVertex3f(-hw, hh, hd)
-    # -Y
-    glNormal3f(0,-1,0)
-    glVertex3f(-hw,-hh, hd); glVertex3f(hw,-hh, hd); glVertex3f(hw,-hh,-hd); glVertex3f(-hw,-hh,-hd)
-    # +Z
-    glNormal3f(0,0,1)
-    glVertex3f(-hw,-hh, hd); glVertex3f(-hw, hh, hd); glVertex3f(hw, hh, hd); glVertex3f(hw,-hh, hd)
-    # -Z
-    glNormal3f(0,0,-1)
-    glVertex3f(hw,-hh,-hd); glVertex3f(hw, hh,-hd); glVertex3f(-hw, hh,-hd); glVertex3f(-hw,-hh,-hd)
+    glNormal3f( 0, 0, 1)
+    glVertex3f(-0.5,-0.5, 0.5); glVertex3f(0.5,-0.5,0.5); glVertex3f(0.5,0.5,0.5); glVertex3f(-0.5,0.5,0.5)
+    glNormal3f( 0, 0,-1)
+    glVertex3f(-0.5,-0.5,-0.5); glVertex3f(-0.5,0.5,-0.5); glVertex3f(0.5,0.5,-0.5); glVertex3f(0.5,-0.5,-0.5)
+    glNormal3f( 1, 0, 0)
+    glVertex3f(0.5,-0.5,-0.5); glVertex3f(0.5,0.5,-0.5); glVertex3f(0.5,0.5,0.5); glVertex3f(0.5,-0.5,0.5)
+    glNormal3f(-1, 0, 0)
+    glVertex3f(-0.5,-0.5,-0.5); glVertex3f(-0.5,-0.5,0.5); glVertex3f(-0.5,0.5,0.5); glVertex3f(-0.5,0.5,-0.5)
+    glNormal3f( 0, 1, 0)
+    glVertex3f(-0.5,0.5,-0.5); glVertex3f(-0.5,0.5,0.5); glVertex3f(0.5,0.5,0.5); glVertex3f(0.5,0.5,-0.5)
+    glNormal3f( 0,-1, 0)
+    glVertex3f(-0.5,-0.5,-0.5); glVertex3f(0.5,-0.5,-0.5); glVertex3f(0.5,-0.5,0.5); glVertex3f(-0.5,-0.5,0.5)
     glEnd()
 
-# ---------- Suelo / plano ----------
 def draw_ground():
-    size = 50.0
-    glDisable(GL_TEXTURE_2D)
-    glColor3f(0.65, 0.72, 0.65)
+    glDisable(GL_LIGHTING)
     glBegin(GL_QUADS)
     glNormal3f(0,1,0)
-    glVertex3f(-size, 0, -size)
-    glVertex3f( size, 0, -size)
-    glVertex3f( size, 0,  size)
-    glVertex3f(-size, 0,  size)
-    glEnd()
-
-    # Líneas de grid suaves
-    glDisable(GL_LIGHTING)
-    glLineWidth(1.0)
-    glColor3f(0.55, 0.60, 0.55)
-    glBegin(GL_LINES)
-    step = 1.0
-    for i in range(-50, 51):
-        glVertex3f(i*step, 0.001, -50); glVertex3f(i*step, 0.001,  50)
-        glVertex3f(-50,     0.001, i*step); glVertex3f( 50,     0.001, i*step)
+    glColor3f(0.08,0.12,0.08)
+    s = WORLD_HALF
+    glVertex3f(-s,0,-s); glVertex3f(s,0,-s); glVertex3f(s,0,s); glVertex3f(-s,0,s)
     glEnd()
     glEnable(GL_LIGHTING)
 
-# ---------- Stickman procedural (jerárquico) ----------
-class Stickman:
-    """
-    Altura ~1.8, proporciones simples y animación Walk.
-    Estado depende de input (Idle/Walk).
-    """
-    def __init__(self, height=1.8, color=(0.85, 0.85, 0.85)):
-        self.h = height
-        self.color = color
+def draw_tree():
+    glPushMatrix()
+    glColor3f(0.25,0.18,0.12)
+    glRotatef(-90,1,0,0)
+    gluCylinder(quadric(), 0.15, 0.13, 3.0, 8,1)
+    glPopMatrix()
+    glPushMatrix()
+    glTranslatef(0,3.0,0)
+    glColor3f(0.06,0.25,0.08)
+    glRotatef(-90,1,0,0)
+    gluCylinder(quadric(),1.0,0.0,2.0,8,1)
+    glPopMatrix()
 
-        # Proporciones
-        self.leg_len   = self.h * 0.50
-        self.torso_len = self.h * 0.50
-        self.head_size = self.h * 0.18
-        self.arm_len   = self.h * 0.42
-        self.thickness = self.h * 0.06
+def draw_key(radius=0.25, thickness=0.07):
+    glColor3f(1.0,0.85,0.2)
+    glPushMatrix()
+    glRotatef(90,1,0,0)
+    gluDisk(quadric(), radius - thickness, radius + thickness, 24, 1)
+    glPopMatrix()
+    glPushMatrix()
+    glScalef(0.6,0.12,0.12)
+    glut_box()
+    glPopMatrix()
 
-        # Estado
-        self.pos = [0.0, 0.0, 0.0]   # X,Y,Z
-        self.yaw = 0.0               # grados
-        self.target_yaw = 0.0
+def draw_stickman(anim_phase: float, speed_norm: float, with_knife=False):
+    arm_swing = math.sin(anim_phase)*25.0*speed_norm
+    leg_swing = math.sin(anim_phase)*35.0*speed_norm
+    glColor3f(0.85,0.85,0.9)
+    glPushMatrix(); glTranslatef(0,1.4,0); glScalef(0.25,0.7,0.15); glut_box(); glPopMatrix()
+    glPushMatrix(); glTranslatef(0,2.15,0); glScalef(0.25,0.25,0.25); glut_box(); glPopMatrix()
+    glPushMatrix(); glTranslatef(-0.17,0.7,0); glRotatef(-leg_swing,1,0,0); glTranslatef(0,-0.5,0); glScalef(0.12,0.9,0.12); glut_box(); glPopMatrix()
+    glPushMatrix(); glTranslatef( 0.17,0.7,0); glRotatef( leg_swing,1,0,0); glTranslatef(0,-0.5,0); glScalef(0.12,0.9,0.12); glut_box(); glPopMatrix()
+    glPushMatrix(); glTranslatef(-0.32,1.6,0); glRotatef( arm_swing,1,0,0); glTranslatef(0,-0.4,0); glScalef(0.1,0.8,0.1); glut_box(); glPopMatrix()
+    glPushMatrix(); glTranslatef( 0.32,1.6,0); glRotatef(-arm_swing,1,0,0); glTranslatef(0,-0.4,0); glScalef(0.1,0.8,0.1); glut_box()
+    if with_knife:
+        glPushMatrix(); glTranslatef(0.0,-0.6,0.0); glRotatef(90,0,1,0); glScalef(0.02,0.02,0.35); glColor3f(0.85,0.85,0.85); glut_box(); glPopMatrix()
+    glPopMatrix()
+
+# ---------------- Entities ----------------
+@dataclass
+class KeyItem:
+    pos: List[float]
+    yaw: float = 0.0
+    collected: bool = False
+    def update(self, dt: float):
+        self.yaw = (self.yaw + KEY_ROT_SPEED * dt) % 360.0
+    def draw(self):
+        if self.collected: return
+        glPushMatrix(); glTranslatef(self.pos[0],0.5,self.pos[2]); glRotatef(self.yaw,0,1,0); draw_key(); glPopMatrix()
+
+class Character:
+    def __init__(self, pos=(0.0,0.0,0.0), yaw=0.0):
+        self.pos = [pos[0], pos[1], pos[2]]
+        self.yaw = yaw
+        self.speed = 0.0
+        self.max_speed = PLAYER_MAX_SPEED
+        self.accel = PLAYER_ACCEL
+        self.decel = PLAYER_DECEL
+        self.turn_rate = PLAYER_TURN_RATE
         self.state = "Idle"
-
-        # Movimiento
-        self.speed = 0.0             # u/s
-        self.max_speed = 2.0
-        self.accel = 6.0
-        self.decel = 8.0
-
-        # Animación
-        self.step_phase = 0.0        # radianes
-
-    def move_update(self, dt, input_dir):
-        sx, fz = input_dir
-        mag = length2(sx, fz)
-
-        if mag > 0.0:
-            dx, dz = sx, -fz  # W=adelante -> -Z
-            dlen = length2(dx, dz) or 1.0
-            dx, dz = dx/dlen, dz/dlen
-
-            # Orientación hacia la dirección de movimiento
-            self.target_yaw = math.degrees(math.atan2(dx, dz))
-            dyaw = (self.target_yaw - self.yaw + 540.0) % 360.0 - 180.0
-            self.yaw += clamp(dyaw, -180*dt, 180*dt)
-
-            # Acelerar
-            self.speed += self.accel * dt
-            self.speed = clamp(self.speed, 0.0, self.max_speed)
-
-            # Avanzar
-            rad = math.radians(self.yaw)
-            vx = math.sin(rad) * self.speed
-            vz = math.cos(rad) * self.speed
-            self.pos[0] += vx * dt
-            self.pos[2] += vz * dt
-
+        self.anim_phase = 0.0
+    def _apply_motion(self, dt: float):
+        sx, cz = yaw_to_vec(self.yaw)
+        self.pos[0] += sx * self.speed * dt
+        self.pos[2] += cz * self.speed * dt
+        self.pos[0] = clamp(self.pos[0], -WORLD_HALF+1.5, WORLD_HALF-1.5)
+        self.pos[2] = clamp(self.pos[2], -WORLD_HALF+1.5, WORLD_HALF-1.5)
+    def move_update(self, dt: float, forward_intent: int, turning: int, run: bool):
+        self.max_speed = PLAYER_RUN_SPEED if run else PLAYER_MAX_SPEED
+        if turning != 0:
+            self.state = "Turning"
+            self.yaw += turning * self.turn_rate * dt
+        if forward_intent != 0:
             self.state = "Walk"
+            self.speed += self.accel * dt * (1 if forward_intent>0 else -1)
         else:
-            # Frenado
-            self.speed -= self.decel * dt
-            if self.speed <= 0.05:
+            if abs(self.speed) > 1e-3:
+                self.state = "Idle" if abs(self.speed) < 0.2 else "Walk"
+                sign = 1.0 if self.speed > 0 else -1.0
+                self.speed -= sign * self.decel * dt
+            else:
                 self.speed = 0.0
                 self.state = "Idle"
-            else:
-                self.state = "Walk"  # deslizamiento corto
+        self.speed = clamp(self.speed, -self.max_speed, self.max_speed)
+        self.yaw = wrap_angle_deg(self.yaw)
+        self._apply_motion(dt)
+    def anim_update(self, dt_anim: float):
+        step_rate = max(0.6, min(2.4, abs(self.speed)))
+        self.anim_phase = (self.anim_phase + dt_anim * step_rate * 6.0) % (math.tau)
+    def draw(self, with_knife=False):
+        glPushMatrix(); glTranslatef(self.pos[0],0.0,self.pos[2]); glRotatef(self.yaw,0,1,0)
+        sp_norm = clamp(abs(self.speed)/PLAYER_RUN_SPEED, 0.0, 1.0)
+        draw_stickman(self.anim_phase, sp_norm, with_knife=with_knife)
+        glPopMatrix()
 
-    def anim_update(self, anim_dt):
-        # Avanza la fase a 30 FPS fijos (anim_dt = 1/30 aprox)
-        if self.state == "Walk":
-            # Frecuencia base escala con velocidad (mín 1.2Hz)
-            step_hz = 1.2 + 0.5*(self.speed/self.max_speed)*2.0
-            self.step_phase += (2*math.pi*step_hz) * anim_dt
+# --- IA Julia Bridge ---
+from ai.ai_bridge import AssassinBrain
 
-    def draw(self):
-        glPushMatrix()
-        glTranslatef(self.pos[0], 0.0, self.pos[2])
-        glRotatef(self.yaw, 0,1,0)
-        glColor3f(*self.color)
-
-        # Bob vertical suave al caminar
-        bob = 0.02 * math.sin(2.0*self.step_phase) if self.state == "Walk" else 0.0
-        glTranslatef(0.0, bob, 0.0)
-
-        # Parámetros de pose
-        if self.state == "Walk":
-            hip_L = 30.0 * math.sin(self.step_phase)
-            hip_R = -30.0 * math.sin(self.step_phase)
-            knee_L = 25.0 * max(0.0, -math.sin(self.step_phase))
-            knee_R = 25.0 * max(0.0,  math.sin(self.step_phase))
-            arm_L = -25.0 * math.sin(self.step_phase)
-            arm_R =  25.0 * math.sin(self.step_phase)
-            torso_tilt = 3.0 * math.sin(self.step_phase)
+class Assassin(Character):
+    def __init__(self, pos=(3.0,0.0,3.0), yaw=180.0):
+        super().__init__(pos, yaw)
+        self.max_speed = ASSASSIN_MAX_SPEED
+        self.accel = ASSASSIN_ACCEL
+        self.turn_rate = ASSASSIN_TURN_RATE
+        self.attack_timer = 0.0
+        self.brain = AssassinBrain(JL_FILE, init_pos=pos, yaw=yaw)
+    def ai_update(self, dt: float, target_pos: Tuple[float,float,float], target_running: bool):
+        pos, yaw, speed = self.brain.step(tuple(target_pos), float(dt), bool(target_running))
+        self.pos[0], self.pos[1], self.pos[2] = pos
+        self.yaw = yaw
+        self.speed = speed
+        if dist_xz(self.pos, target_pos) <= ASSASSIN_HIT_RANGE:
+            self.attack_timer = 0.25
         else:
-            hip_L = hip_R = 0.0
-            knee_L = knee_R = 0.0
-            arm_L = arm_R = 0.0
-            torso_tilt = 0.0
-
-        pelvis_y = self.leg_len
-        shoulder_y = pelvis_y + self.torso_len
-
-        # Pierna izquierda (X negativa)
-        self._draw_leg(x=-self.thickness*0.6, hip_y=pelvis_y,
-                       upper_len=self.leg_len*0.55, lower_len=self.leg_len*0.45,
-                       hip_ang=hip_L, knee_ang=knee_L)
-        # Pierna derecha (X positiva)
-        self._draw_leg(x= self.thickness*0.6, hip_y=pelvis_y,
-                       upper_len=self.leg_len*0.55, lower_len=self.leg_len*0.45,
-                       hip_ang=hip_R, knee_ang=knee_R)
-
-        # Torso
-        glPushMatrix()
-        glTranslatef(0.0, pelvis_y + self.torso_len*0.5, 0.0)
-        glRotatef(torso_tilt, 0,0,1)
-        draw_box(w=self.thickness*1.2, h=self.torso_len, d=self.thickness*0.8)
+            self.attack_timer = max(0.0, self.attack_timer - dt)
+    def draw(self):
+        glPushMatrix(); glTranslatef(self.pos[0],0.0,self.pos[2]); glRotatef(self.yaw,0,1,0)
+        sp_norm = clamp(self.speed/ASSASSIN_RUN_SPEED, 0.0, 1.0)
+        if self.attack_timer > 0.0: glRotatef(10.0,0,0,1)
+        draw_stickman(self.anim_phase, sp_norm, with_knife=True)
         glPopMatrix()
 
-        # Brazos
-        self._draw_arm(x=-self.thickness*0.9, shoulder_y=shoulder_y,
-                       upper_len=self.arm_len*0.55, lower_len=self.arm_len*0.45,
-                       shoulder_ang=arm_L,
-                       elbow_ang=10.0*max(0.0, math.sin(self.step_phase)))
-        self._draw_arm(x= self.thickness*0.9, shoulder_y=shoulder_y,
-                       upper_len=self.arm_len*0.55, lower_len=self.arm_len*0.45,
-                       shoulder_ang=arm_R,
-                       elbow_ang=10.0*max(0.0, -math.sin(self.step_phase)))
+# ---------------- Forest / Keys ----------------
+@dataclass
+class Tree:
+    x: float; z: float; scale: float
+    def draw(self):
+        glPushMatrix(); glTranslatef(self.x,0.0,self.z); glScalef(self.scale,self.scale,self.scale); draw_tree(); glPopMatrix()
 
-        # Cabeza
-        glPushMatrix()
-        glTranslatef(0.0, shoulder_y + self.head_size*0.9, 0.0)
-        draw_box(w=self.head_size*0.8, h=self.head_size, d=self.head_size*0.8)
-        glPopMatrix()
+def make_forest(seed: int, n: int) -> List[Tree]:
+    rng = random.Random(seed)
+    out: List[Tree] = []
+    for _ in range(n):
+        x = rng.uniform(-WORLD_HALF+2.0, WORLD_HALF-2.0)
+        z = rng.uniform(-WORLD_HALF+2.0, WORLD_HALF-2.0)
+        if math.hypot(x, z) < 4.0: continue
+        out.append(Tree(x,z, rng.uniform(0.7,1.3)))
+    return out
 
-        glPopMatrix()
+def make_keys_grid() -> List[KeyItem]:
+    coords = [(-10,-10), (-5,8), (0,-12), (7,-4), (12,10), (-14,14), (15,-15), (-18,2), (4,15), (-3,-17)]
+    return [KeyItem([x,0.0,z]) for (x,z) in coords]
 
-    def _draw_leg(self, x, hip_y, upper_len, lower_len, hip_ang=0.0, knee_ang=0.0):
-        glPushMatrix()
-        glTranslatef(x, hip_y, 0.0)
-        glRotatef(hip_ang, 1,0,0)
-        # Muslo
-        glTranslatef(0.0, -upper_len*0.5, 0.0)
-        draw_box(w=self.thickness*0.6, h=upper_len, d=self.thickness*0.6)
-        # Rodilla
-        glTranslatef(0.0, -upper_len*0.5, 0.0)
-        glRotatef(-knee_ang, 1,0,0)
-        # Pantorrilla
-        glTranslatef(0.0, -lower_len*0.5, 0.0)
-        draw_box(w=self.thickness*0.55, h=lower_len, d=self.thickness*0.55)
-        # Pie
-        glTranslatef(0.0, -lower_len*0.5, self.thickness*0.25)
-        draw_box(w=self.thickness*0.75, h=self.thickness*0.25, d=self.thickness*1.4)
-        glPopMatrix()
+# ---------------- Camera / GL setup ----------------
+def apply_camera(target_pos: Tuple[float,float,float], target_yaw: float):
+    tx,_,tz = target_pos
+    back_x, back_z = yaw_to_vec(target_yaw + 180.0)
+    cam_x = tx + back_x * CAM_DIST
+    cam_z = tz + back_z * CAM_DIST
+    cam_y = CAM_HEIGHT + 2.0
+    glMatrixMode(GL_MODELVIEW); glLoadIdentity()
+    gluLookAt(cam_x, cam_y, cam_z, tx, 1.2, tz, 0,1,0)
 
-    def _draw_arm(self, x, shoulder_y, upper_len, lower_len, shoulder_ang=0.0, elbow_ang=0.0):
-        glPushMatrix()
-        glTranslatef(x, shoulder_y, 0.0)
-        glRotatef(shoulder_ang, 1,0,0)
-        # Brazo superior
-        glTranslatef(0.0, -upper_len*0.5, 0.0)
-        draw_box(w=self.thickness*0.5, h=upper_len, d=self.thickness*0.5)
-        # Codo
-        glTranslatef(0.0, -upper_len*0.5, 0.0)
-        glRotatef(-elbow_ang, 1,0,0)
-        # Antebrazo
-        glTranslatef(0.0, -lower_len*0.5, 0.0)
-        draw_box(w=self.thickness*0.45, h=lower_len, d=self.thickness*0.45)
-        # Mano
-        glTranslatef(0.0, -lower_len*0.5 - self.thickness*0.15, 0.0)
-        draw_box(w=self.thickness*0.45, h=self.thickness*0.3, d=self.thickness*0.45)
-        glPopMatrix()
+def setup_gl():
+    glEnable(GL_DEPTH_TEST)
+    glEnable(GL_CULL_FACE); glCullFace(GL_BACK)
+    glEnable(GL_LIGHTING); glEnable(GL_LIGHT0)
+    glLightfv(GL_LIGHT0, GL_POSITION, (1.0,3.0,1.0,0.0))
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, (0.8,0.8,0.8,1.0))
+    glLightfv(GL_LIGHT0, GL_AMBIENT, (0.15,0.15,0.2,1.0))
+    glEnable(GL_COLOR_MATERIAL); glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE)
+    glEnable(GL_FOG); glFogi(GL_FOG_MODE, GL_EXP2)
+    glFogfv(GL_FOG_COLOR, (GLfloat*4)(0.03,0.05,0.05,1.0))
+    glFogf(GL_FOG_DENSITY, 0.02)
+    glClearColor(0.02,0.03,0.04,1.0)
 
-# ---------- OpenGL init ----------
-def init_gl():
-    glViewport(0,0,WIN_W,WIN_H)
-    glMatrixMode(GL_PROJECTION)
-    glLoadIdentity()
-    gluPerspective(CAM_FOV, WIN_W/float(WIN_H), 0.1, 200.0)
+def setup_projection(w: int, h: int):
+    glViewport(0,0,w,h)
+    glMatrixMode(GL_PROJECTION); glLoadIdentity()
+    gluPerspective(60.0, w/float(h), 0.1, 200.0)
     glMatrixMode(GL_MODELVIEW)
 
-    glEnable(GL_DEPTH_TEST)
+# ---------------- HUD ----------------
+def draw_hud(screen, font, time_left: float, keys_collected: int, total_keys: int, state: str, backend: str):
+    text = f"Tiempo: {max(0, int(time_left))}s   Llaves: {keys_collected}/{total_keys}   Estado: {state}   IA: {backend}"
+    surf = font.render(text, True, (230,230,240))
+    screen.blit(surf, (16,12))
 
-    # Luz direccional básica
-    glEnable(GL_LIGHTING)
-    glEnable(GL_LIGHT0)
-    glLightfv(GL_LIGHT0, GL_POSITION, (0.5, 1.0, 0.3, 0.0))  # direccional (w=0)
-    glLightfv(GL_LIGHT0, GL_DIFFUSE,  (1.0, 1.0, 1.0, 1.0))
-    glLightfv(GL_LIGHT0, GL_SPECULAR, (0.3, 0.3, 0.3, 1.0))
-
-    glEnable(GL_COLOR_MATERIAL)
-    glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE)  # FIX
-
-    glClearColor(0.62, 0.70, 0.80, 1.0)  # cielo
-
-def setup_window():
-    pygame.init()
-    pygame.display.set_mode((WIN_W, WIN_H), DOUBLEBUF | OPENGL)
-    pygame.display.set_caption("Demo — Stickman Walk (PyOpenGL + Pygame)")
-    pygame.mouse.set_visible(True)
-
-# ---------- Cámara 3ª persona ----------
-def apply_camera(stick):
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
-    glLoadIdentity()
-
-    yaw_rad = math.radians(stick.yaw)
-    fwd_x, fwd_z = math.sin(yaw_rad), math.cos(yaw_rad)
-
-    off_x = -fwd_x * CAM_DIST * math.cos(CAM_PITCH)
-    off_z = -fwd_z * CAM_DIST * math.cos(CAM_PITCH)
-    off_y = CAM_DIST * math.sin(CAM_PITCH) + CAM_HEIGHT
-
-    eye_x = stick.pos[0] + off_x
-    eye_y = 1.0 + off_y
-    eye_z = stick.pos[2] + off_z
-
-    target_x = stick.pos[0]
-    target_y = 1.0
-    target_z = stick.pos[2]
-
-    gluLookAt(eye_x, eye_y, eye_z,  target_x, target_y, target_z,  0,1,0)
-
-# ---------- Loop principal ----------
+# ---------------- Game Loop ----------------
 def main():
-    setup_window()
+    pygame.init()
+    pygame.display.set_caption("juego_agentes — bosque 3D (Julia AI)")
+    screen = pygame.display.set_mode((WIN_W, WIN_H), DOUBLEBUF | OPENGL)
     clock = pygame.time.Clock()
-    init_gl()
+    font = pygame.font.SysFont("consolas,monospace", 22)
 
-    stick = Stickman(height=1.8, color=(0.85, 0.85, 0.85))
+    setup_gl(); setup_projection(WIN_W, WIN_H)
+
+    trees = make_forest(TREE_SEED, TREE_COUNT)
+    keys = make_keys_grid()
+
+    player = Character(pos=(0.0,0.0,0.0), yaw=0.0)
+    assassin = Assassin(pos=(6.0,0.0,-6.0), yaw=180.0)
+
+    time_left = ROUND_TIME
+    keys_collected = 0
+    game_over = False
+    win = False
 
     anim_accum = 0.0
     anim_dt = 1.0 / ANIM_FPS
@@ -315,35 +314,57 @@ def main():
     running = True
     while running:
         dt = clock.tick(RENDER_FPS) / 1000.0
+        for event in pygame.event.get():
+            if event.type == QUIT: running = False
+            elif event.type == KEYDOWN and event.key == K_ESCAPE: running = False
 
-        for e in pygame.event.get():
-            if e.type == QUIT:
-                running = False
-            elif e.type == KEYDOWN and e.key == K_ESCAPE:
-                running = False
+        keystate = pygame.key.get_pressed()
+        forward = (1 if keystate[K_w] else 0) + (-1 if keystate[K_s] else 0)
+        turn = (-1 if keystate[K_a] else 0) + (1 if keystate[K_d] else 0)
+        run_key = keystate[K_LSHIFT]
 
-        keys = pygame.key.get_pressed()
-        fwd = 1.0 if keys[K_w] else 0.0
-        back = 1.0 if keys[K_s] else 0.0
-        left = 1.0 if keys[K_a] else 0.0
-        right = 1.0 if keys[K_d] else 0.0
-        input_dir = (right - left, fwd - back)
+        if not game_over:
+            player.move_update(dt, forward, turn, run_key)
 
-        # 1) Movimiento (dt variable)
-        stick.move_update(dt, input_dir)
-
-        # 2) Animación (pasos fijos 30 FPS)
         anim_accum += dt
         while anim_accum >= anim_dt:
-            stick.anim_update(anim_dt)
+            player.anim_update(anim_dt)
+            assassin.anim_update(anim_dt)
+            for k in keys: k.update(anim_dt)
             anim_accum -= anim_dt
 
-        # 3) Cámara y render
-        apply_camera(stick)
-        draw_ground()
-        stick.draw()
+        if not game_over:
+            for k in keys:
+                if not k.collected and dist_xz(player.pos, k.pos) <= KEY_PICKUP_RADIUS:
+                    k.collected = True
+                    keys_collected += 1
 
-        pygame.display.set_caption(f"Demo — State:{stick.state}  FPS:{clock.get_fps():.1f}")
+        if not game_over:
+            assassin.ai_update(dt, tuple(player.pos), run_key)
+            if dist_xz(player.pos, assassin.pos) <= (PLAYER_RADIUS + ASSASSIN_RADIUS) or \
+               dist_xz(player.pos, assassin.pos) <= ASSASSIN_HIT_RANGE:
+                game_over = True; win = False
+
+        if not game_over:
+            time_left -= dt
+            if time_left <= 0.0:
+                game_over = True; win = True
+
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+        apply_camera(tuple(player.pos), player.yaw)
+        draw_ground()
+        for t in trees: t.draw()
+        for k in keys:
+            if not k.collected: k.draw()
+        player.draw(with_knife=False)
+        assassin.draw()
+
+        backend = assassin.brain.backend_name()
+        draw_hud(screen, font, time_left, keys_collected, len(keys),
+                 "GAME OVER: GANASTE" if game_over and win else
+                 "GAME OVER: PERDISTE" if game_over and not win else player.state,
+                 backend)
+
         pygame.display.flip()
 
     pygame.quit()
