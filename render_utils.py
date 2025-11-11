@@ -30,15 +30,37 @@ def glut_box():
     glEnd()
 
 def draw_ground(world_half: float):
-    """Suelo color 'verde copa' de los árboles."""
-    glDisable(GL_LIGHTING)
+    """
+    Suelo verde (mismo tono de copa). 
+    Desactiva temporalmente FOG, TEXTURE y CULL para evitar que el plano se vea negro
+    por estados heredados de render de OBJ/MTL, y restaura el estado original al final.
+    """
+    fog_on  = glIsEnabled(GL_FOG)
+    tex_on  = glIsEnabled(GL_TEXTURE_2D)
+    light_on= glIsEnabled(GL_LIGHTING)
+    cull_on = glIsEnabled(GL_CULL_FACE)
+
+    if fog_on:   glDisable(GL_FOG)
+    if tex_on:   glDisable(GL_TEXTURE_2D)
+    if cull_on:  glDisable(GL_CULL_FACE)
+    glDisable(GL_LIGHTING)  # queremos color plano exacto
+
+    glColor3f(0.10, 0.35, 0.12)  # un poco más brillante para escena oscura
+    s = float(world_half)
     glBegin(GL_QUADS)
-    glNormal3f(0,1,0)
-    glColor3f(0.06, 0.25, 0.08)  # mismo verde que la copa
-    s = world_half
-    glVertex3f(-s,0,-s); glVertex3f(s,0,-s); glVertex3f(s,0,s); glVertex3f(-s,0,s)
+    # normal arriba (por si alguien re-habilita lighting antes de tiempo)
+    glNormal3f(0, 1, 0)
+    glVertex3f(-s, 0.0, -s)
+    glVertex3f( s, 0.0, -s)
+    glVertex3f( s, 0.0,  s)
+    glVertex3f(-s, 0.0,  s)
     glEnd()
-    glEnable(GL_LIGHTING)
+
+    # Restaurar estado previo exactamente como estaba
+    if cull_on:  glEnable(GL_CULL_FACE)
+    if tex_on:   glEnable(GL_TEXTURE_2D)
+    if fog_on:   glEnable(GL_FOG)
+    if light_on: glEnable(GL_LIGHTING)
 
 def draw_tree():
     # Tronco

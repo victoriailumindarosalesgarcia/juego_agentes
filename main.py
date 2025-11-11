@@ -32,7 +32,7 @@ RENDER_FPS = 60.0
 
 def main():
     pygame.init()
-    pygame.display.set_caption("juego_agentes — OBJ llave, pasto simple (verde copa)")
+    pygame.display.set_caption("juego_agentes — piso visible, OBJ llave")
     screen = pygame.display.set_mode((WIN_W, WIN_H), DOUBLEBUF | OPENGL)
     clock = pygame.time.Clock()
     font = pygame.font.SysFont("consolas,monospace", 22)
@@ -78,7 +78,7 @@ def main():
 
         ks = pygame.key.get_pressed()
         forward = (1 if ks[K_w] else 0) + (-1 if ks[K_s] else 0)
-        turn    = (-1 if ks[K_a] else 0) + ( 1 if ks[K_d] else 0)
+        turn    = (-1 if ks[K_d] else 0) + ( 1 if ks[K_a] else 0)
         run_key = ks[K_LSHIFT]
 
         if not game_over:
@@ -112,7 +112,7 @@ def main():
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
         apply_camera(tuple(player.pos), player.yaw)
 
-        # Suelo liso color verde (mismo de la copa)
+        # Suelo verde (fog desactivado localmente en draw_ground)
         draw_ground(WORLD_HALF)
 
         # Escena

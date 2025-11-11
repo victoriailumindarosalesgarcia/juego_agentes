@@ -4,11 +4,11 @@ import math, random
 from dataclasses import dataclass
 from typing import List, Tuple
 from OpenGL.GL import *
-from OpenGL.GLU import gluCylinder  # <-- FIX: import GLU function used in Tree.draw
-from render_utils import draw_key, quadric  # <-- FIX: import quadric at top
+from OpenGL.GLU import gluCylinder
+from render_utils import draw_key, quadric
 from objloader import OBJ
 
-# ---------------- Config (idénticos + sprint) ----------------
+# ---------------- Config ----------------
 WORLD_HALF = 40.0
 TREE_COUNT = 180
 TREE_SEED = 12345
@@ -45,7 +45,7 @@ def yaw_to_vec(yaw_deg: float) -> Tuple[float, float]:
 def dist_xz(a, b) -> float:
     return math.hypot(a[0]-b[0], a[2]-b[2])
 
-# ---------------- OBJ helpers (rig y llave) ----------------
+# ---------------- OBJ helpers ----------------
 class OBJMesh:
     def __init__(self, path):
         self.obj = OBJ(path)
@@ -66,7 +66,6 @@ class OBJMesh:
 _KEY_MESH: OBJMesh | None = None
 _KEY_SCALE: float = 1.0
 def set_key_model(mesh: OBJMesh | None, target_height: float = 0.5):
-    """Configura el modelo de llave OBJ y su escala objetivo (alto en metros)."""
     global _KEY_MESH, _KEY_SCALE
     _KEY_MESH = mesh
     if mesh is None or mesh.height <= 1e-6:
@@ -178,7 +177,6 @@ class KeyItem:
             glScalef(_KEY_SCALE, _KEY_SCALE, _KEY_SCALE)
             _KEY_MESH.draw()
         else:
-            # Fallback: llave simple amarilla
             glColor3f(1.0,0.85,0.2)
             glScalef(0.2,0.05,0.05)
             from render_utils import glut_box
@@ -194,7 +192,7 @@ class Tree:
         glScalef(self.scale, self.scale, self.scale)
         # Tronco
         glColor3f(0.25,0.18,0.12); glRotatef(-90,1,0,0)
-        gluCylinder(quadric(), 0.15, 0.13, 3.0, 8, 1)  # <-- usa GLU importado
+        gluCylinder(quadric(), 0.15, 0.13, 3.0, 8, 1)
         glPopMatrix()
         # Copa
         glPushMatrix()
