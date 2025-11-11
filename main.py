@@ -1,5 +1,5 @@
 # main.py
-import sys, math
+import sys, math, os
 from pathlib import Path
 import pygame
 from pygame.locals import DOUBLEBUF, OPENGL, QUIT, KEYDOWN, K_ESCAPE, K_w, K_a, K_s, K_d, K_LSHIFT
@@ -7,7 +7,8 @@ from pygame.locals import DOUBLEBUF, OPENGL, QUIT, KEYDOWN, K_ESCAPE, K_w, K_a, 
 from render_utils import setup_gl, setup_projection, apply_camera, draw_ground, draw_hud
 from game_core import (WORLD_HALF, TREE_COUNT, TREE_SEED, ROUND_TIME,
                        Character, Assassin, RigOBJ, make_forest, make_keys_grid,
-                       dist_xz, KEY_PICKUP_RADIUS, PLAYER_RADIUS, ASSASSIN_RADIUS, ASSASSIN_HIT_RANGE)
+                       dist_xz, KEY_PICKUP_RADIUS, PLAYER_RADIUS, ASSASSIN_RADIUS, ASSASSIN_HIT_RANGE,
+                       OBJMesh, set_key_model)
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
@@ -16,11 +17,12 @@ if str(ROOT) not in sys.path:
 # Julia
 JL_FILE = str((ROOT / "ai" / "asesino.jl").resolve())
 
-# Rutas de modelos OBJ
+# Rutas modelos
 ASSETS_PLAYER = str((ROOT / "assets" / "player").resolve())
 ASSETS_ENEMY  = str((ROOT / "assets" / "enemy").resolve())
+KEY_OBJ_PATH  = str((ROOT / "assets" / "props" / "Key.obj").resolve())
 
-# Si tus .obj vienen Z-up, prueba (-90,0,0)
+# Orient fixes si tus OBJ vienen Z-up
 ORIENT_FIX_PLAYER = (0, 0, 0)
 ORIENT_FIX_ENEMY  = (0, 0, 0)
 
@@ -30,20 +32,32 @@ RENDER_FPS = 60.0
 
 def main():
     pygame.init()
-    pygame.display.set_caption("juego_agentes — OBJ personajes")
+    pygame.display.set_caption("juego_agentes — OBJ llave, pasto simple (verde copa)")
     screen = pygame.display.set_mode((WIN_W, WIN_H), DOUBLEBUF | OPENGL)
     clock = pygame.time.Clock()
     font = pygame.font.SysFont("consolas,monospace", 22)
 
     setup_gl(); setup_projection(WIN_W, WIN_H)
 
+    # Mundo
     trees = make_forest(TREE_SEED, TREE_COUNT)
     keys  = make_keys_grid()
 
-    # Crear rigs OBJ por pieza
+    # Rigs personajes
     rig_player = RigOBJ(ASSETS_PLAYER, target_height=1.8, orient_fix=ORIENT_FIX_PLAYER, tint=(1,1,1))
     rig_enemy  = RigOBJ(ASSETS_ENEMY,  target_height=1.8, orient_fix=ORIENT_FIX_ENEMY,  tint=(1,1,1))
 
+    # Llave OBJ (si existe)
+    if os.path.isfile(KEY_OBJ_PATH):
+        try:
+            key_mesh = OBJMesh(KEY_OBJ_PATH)
+            set_key_model(key_mesh, target_height=0.5)  # ~50 cm
+        except Exception:
+            set_key_model(None)
+    else:
+        set_key_model(None)
+
+    # Entidades
     player   = Character(pos=(0.0,0.0,0.0), yaw=0.0, rig=rig_player)
     assassin = Assassin(pos=(6.0,0.0,-6.0), yaw=180.0, jl_file=JL_FILE, rig=rig_enemy)
 
@@ -64,7 +78,7 @@ def main():
 
         ks = pygame.key.get_pressed()
         forward = (1 if ks[K_w] else 0) + (-1 if ks[K_s] else 0)
-        turn    = (-1 if ks[K_d] else 0) + ( 1 if ks[K_a] else 0)
+        turn    = (-1 if ks[K_a] else 0) + ( 1 if ks[K_d] else 0)
         run_key = ks[K_LSHIFT]
 
         if not game_over:
@@ -97,7 +111,11 @@ def main():
         from OpenGL.GL import glClear, GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
         apply_camera(tuple(player.pos), player.yaw)
+
+        # Suelo liso color verde (mismo de la copa)
         draw_ground(WORLD_HALF)
+
+        # Escena
         for t in trees: t.draw()
         for k in keys:
             if not k.collected: k.draw()

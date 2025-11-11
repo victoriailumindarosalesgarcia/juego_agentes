@@ -4,6 +4,7 @@ import pygame
 from OpenGL.GL import *
 from OpenGL.GLU import *
 
+# ---- GLU quadric cache ----
 _quadric = None
 def quadric():
     global _quadric
@@ -29,26 +30,30 @@ def glut_box():
     glEnd()
 
 def draw_ground(world_half: float):
+    """Suelo color 'verde copa' de los árboles."""
     glDisable(GL_LIGHTING)
     glBegin(GL_QUADS)
     glNormal3f(0,1,0)
-    glColor3f(0.08,0.12,0.08)
+    glColor3f(0.06, 0.25, 0.08)  # mismo verde que la copa
     s = world_half
     glVertex3f(-s,0,-s); glVertex3f(s,0,-s); glVertex3f(s,0,s); glVertex3f(-s,0,s)
     glEnd()
     glEnable(GL_LIGHTING)
 
 def draw_tree():
+    # Tronco
     glPushMatrix()
     glColor3f(0.25,0.18,0.12); glRotatef(-90,1,0,0)
     gluCylinder(quadric(), 0.15, 0.13, 3.0, 8, 1)
     glPopMatrix()
+    # Copa
     glPushMatrix()
     glTranslatef(0,3.0,0); glColor3f(0.06,0.25,0.08); glRotatef(-90,1,0,0)
     gluCylinder(quadric(), 1.0, 0.0, 2.0, 8, 1)
     glPopMatrix()
 
 def draw_key(radius=0.25, thickness=0.07):
+    """Llave simple (fallback) por si no hay OBJ de llave."""
     glColor3f(1.0,0.85,0.2)
     glPushMatrix(); glRotatef(90,1,0,0)
     gluDisk(quadric(), radius - thickness, radius + thickness, 24, 1)

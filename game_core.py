@@ -1,10 +1,11 @@
 # game_core.py
-# Movimiento intacto. Se reemplaza únicamente el "draw" por un rig OBJ por piezas.
+# Movimiento intacto. Personajes con Rig OBJ por piezas y llave en OBJ.
 import math, random
 from dataclasses import dataclass
 from typing import List, Tuple
 from OpenGL.GL import *
-from render_utils import draw_tree, draw_key
+from OpenGL.GLU import gluCylinder  # <-- FIX: import GLU function used in Tree.draw
+from render_utils import draw_key, quadric  # <-- FIX: import quadric at top
 from objloader import OBJ
 
 # ---------------- Config (idénticos + sprint) ----------------
@@ -30,7 +31,7 @@ KEY_ROT_SPEED = 60.0
 
 ROUND_TIME = 120.0
 
-# ---------------- Utils (idénticos) ----------------
+# ---------------- Utils ----------------
 def clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
 
@@ -44,12 +45,11 @@ def yaw_to_vec(yaw_deg: float) -> Tuple[float, float]:
 def dist_xz(a, b) -> float:
     return math.hypot(a[0]-b[0], a[2]-b[2])
 
-# ---------------- Rig OBJ por piezas ----------------
+# ---------------- OBJ helpers (rig y llave) ----------------
 class OBJMesh:
     def __init__(self, path):
         self.obj = OBJ(path)
         self._aabb()
-
     def _aabb(self):
         verts = getattr(self.obj, "vertices", [])
         if not verts:
@@ -62,6 +62,19 @@ class OBJMesh:
     def width(self):  return float(self.aabb_max[0]-self.aabb_min[0])
     def draw(self): self.obj.render()
 
+# Llave (OBJ) global configurable desde main
+_KEY_MESH: OBJMesh | None = None
+_KEY_SCALE: float = 1.0
+def set_key_model(mesh: OBJMesh | None, target_height: float = 0.5):
+    """Configura el modelo de llave OBJ y su escala objetivo (alto en metros)."""
+    global _KEY_MESH, _KEY_SCALE
+    _KEY_MESH = mesh
+    if mesh is None or mesh.height <= 1e-6:
+        _KEY_SCALE = 1.0
+    else:
+        _KEY_SCALE = float(target_height / mesh.height)
+
+# ---------------- Rig por piezas ----------------
 class Part:
     def __init__(self, mesh:OBJMesh, pivot_frac=0.5, offset=(0,0,0), rot=(0,0,0)):
         self.mesh=mesh
@@ -83,17 +96,12 @@ class Part:
         glPopMatrix()
 
 class RigOBJ:
-    """
-    Carga piezas OBJ (.obj+.mtl) y dibuja el rig aplicando swings (brazos/piernas).
-    Expectativa de nombres de archivo en assets_dir: Torso/Cabeza/Brazo_I/Brazo_D/Pierna_I/Pierna_D
-    """
     def __init__(self, assets_dir:str, target_height=1.8, orient_fix=(0,0,0), tint=(1,1,1)):
         self.assets_dir = assets_dir
         self.h = float(target_height)
         self.orient_fix = tuple(float(a) for a in orient_fix)
         self.tint = tuple(float(x) for x in tint)
 
-        # Cargar mallas
         self.torso_m = OBJMesh(f"{assets_dir}/Torso.obj")
         self.head_m  = OBJMesh(f"{assets_dir}/Cabeza.obj")
         self.armL_m  = OBJMesh(f"{assets_dir}/Brazo_I.obj")
@@ -101,17 +109,14 @@ class RigOBJ:
         self.legL_m  = OBJMesh(f"{assets_dir}/Pierna_I.obj")
         self.legR_m  = OBJMesh(f"{assets_dir}/Pierna_D.obj")
 
-        # Proporciones como el stickman poligonal original
         self.leg_len   = self.h * 0.50
         self.torso_len = self.h * 0.50
 
-        # Escala del torso a la altura objetivo
         torso_h = max(1e-6, self.torso_m.height)
         self.model_scale = self.torso_len / torso_h
         s = self.model_scale
 
         pelvis_y = self.leg_len
-
         tmin_y = self.torso_m.aabb_min[1]; tmax_y = self.torso_m.aabb_max[1]
         torso_y_world = pelvis_y - (tmin_y * s)
         torso_top = (tmax_y*s) + torso_y_world
@@ -131,7 +136,6 @@ class RigOBJ:
         off_head_y = (torso_top + head_gap) - (h_min_y*s)
 
         def inv(v): return v / s
-
         self.torso = Part(self.torso_m, pivot_frac=0.5, offset=(0, inv(torso_y_world), 0))
         self.head  = Part(self.head_m,  pivot_frac=0.0, offset=(0, inv(off_head_y), 0))
         self.armL  = Part(self.armL_m,  pivot_frac=1.0, offset=(-inv(off_arm_x), inv(off_armL_y), 0))
@@ -140,37 +144,24 @@ class RigOBJ:
         self.legR  = Part(self.legR_m,  pivot_frac=1.0, offset=(+inv(off_leg_x), inv(off_legR_y), 0))
 
     def draw(self, anim_phase:float, speed_norm:float):
-        # swings idénticos al stickman poligonal
         arm_swing = math.sin(anim_phase) * 25.0 * speed_norm
         leg_swing = math.sin(anim_phase) * 35.0 * speed_norm
-
         glPushMatrix()
-        # Corrección de ejes si hace falta
         if any(abs(a) > 1e-6 for a in self.orient_fix):
             glRotatef(self.orient_fix[0], 1,0,0)
             glRotatef(self.orient_fix[1], 0,1,0)
             glRotatef(self.orient_fix[2], 0,0,1)
         glScalef(self.model_scale, self.model_scale, self.model_scale)
-        glColor3f(*self.tint)
-
-        # bob vertical leve (igual que antes, proporcional a velocidad)
+        glColor3f(1,1,1)
         bob = 0.015 * speed_norm
         glTranslatef(0, bob / max(1e-6, self.model_scale), 0)
-
-        # Piernas
-        self.legL.draw(rx=-leg_swing)
-        self.legR.draw(rx=+leg_swing)
-        # Torso
+        self.legL.draw(rx=-leg_swing); self.legR.draw(rx=+leg_swing)
         self.torso.draw()
-        # Brazos (contrafase)
-        self.armL.draw(rx=+arm_swing)
-        self.armR.draw(rx=-arm_swing)
-        # Cabeza
+        self.armL.draw(rx=+arm_swing); self.armR.draw(rx=-arm_swing)
         self.head.draw()
-
         glPopMatrix()
 
-# ---------------- Entidades y lógica (movimiento intacto) ----------------
+# ---------------- Entidades ----------------
 @dataclass
 class KeyItem:
     pos: List[float]
@@ -183,7 +174,15 @@ class KeyItem:
         glPushMatrix()
         glTranslatef(self.pos[0], 0.5, self.pos[2])
         glRotatef(self.yaw, 0, 1, 0)
-        draw_key()
+        if _KEY_MESH is not None:
+            glScalef(_KEY_SCALE, _KEY_SCALE, _KEY_SCALE)
+            _KEY_MESH.draw()
+        else:
+            # Fallback: llave simple amarilla
+            glColor3f(1.0,0.85,0.2)
+            glScalef(0.2,0.05,0.05)
+            from render_utils import glut_box
+            glut_box()
         glPopMatrix()
 
 @dataclass
@@ -193,7 +192,15 @@ class Tree:
         glPushMatrix()
         glTranslatef(self.x, 0.0, self.z)
         glScalef(self.scale, self.scale, self.scale)
-        draw_tree()
+        # Tronco
+        glColor3f(0.25,0.18,0.12); glRotatef(-90,1,0,0)
+        gluCylinder(quadric(), 0.15, 0.13, 3.0, 8, 1)  # <-- usa GLU importado
+        glPopMatrix()
+        # Copa
+        glPushMatrix()
+        glTranslatef(self.x, 3.0*self.scale, self.z)
+        glColor3f(0.06,0.25,0.08); glRotatef(-90,1,0,0)
+        gluCylinder(quadric(), 1.0*self.scale, 0.0, 2.0*self.scale, 8, 1)
         glPopMatrix()
 
 class Character:
@@ -210,9 +217,8 @@ class Character:
         self._sprint_time = RUN_TIME
         self._cooldown = 0.0
         self._sprinting = False
-        self.rig = rig   # nuevo: rig OBJ para dibujar
+        self.rig = rig
 
-    # Cinématica intacta
     def _apply_motion(self, dt: float):
         sx, cz = yaw_to_vec(self.yaw)
         self.pos[0] += sx * self.speed * dt
@@ -274,13 +280,11 @@ class Character:
         if self.rig is not None:
             self.rig.draw(self.anim_phase, sp_norm)
         else:
-            # Fallback por si no hay rig (no debería pasar en esta fase)
             from render_utils import glut_box
-            glColor3f(0.85,0.85,0.9)
-            glScalef(0.5,0.5,0.5); glut_box()
+            glColor3f(0.85,0.85,0.9); glScalef(0.5,0.5,0.5); glut_box()
         glPopMatrix()
 
-# --- IA Julia Bridge (igual; solo usamos estado/pos devueltos) ---
+# --- IA Julia Bridge ---
 from ai.ai_bridge import AssassinBrain
 
 class Assassin(Character):
@@ -288,20 +292,16 @@ class Assassin(Character):
         super().__init__(pos, yaw, rig=rig)
         self.brain = AssassinBrain(jl_file, init_pos=pos, yaw=yaw)
         self._ai_state = "MOVE"
-
     def ai_update(self, dt: float, target_pos: Tuple[float,float,float], target_running: bool):
         pos, yaw, speed = self.brain.step(tuple(target_pos), float(dt), bool(target_running))
         self.pos[0], self.pos[1], self.pos[2] = pos
-        self.yaw = yaw
-        self.speed = speed
+        self.yaw = yaw; self.speed = speed
         self._ai_state = self.brain.state()
-
     def ai_state(self) -> str: return self._ai_state
 
-# ---------------- Generadores de mundo ----------------
-def make_forest(seed: int, n: int) -> List[Tree]:
-    rng = random.Random(seed)
-    out: List[Tree] = []
+# ---------------- Mundo ----------------
+def make_forest(seed: int, n: int) -> List['Tree']:
+    rng = random.Random(seed); out: List[Tree] = []
     for _ in range(n):
         x = rng.uniform(-WORLD_HALF+2.0, WORLD_HALF-2.0)
         z = rng.uniform(-WORLD_HALF+2.0, WORLD_HALF-2.0)
