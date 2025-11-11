@@ -1,12 +1,11 @@
 # game_core.py
-# Lógica de juego (movimiento por polígonos intacto), sprint y puente con IA.
-
-import math
-import random
+# Movimiento intacto. Se reemplaza únicamente el "draw" por un rig OBJ por piezas.
+import math, random
 from dataclasses import dataclass
 from typing import List, Tuple
 from OpenGL.GL import *
-from render_utils import draw_tree, draw_key, draw_stickman
+from render_utils import draw_tree, draw_key
+from objloader import OBJ
 
 # ---------------- Config (idénticos + sprint) ----------------
 WORLD_HALF = 40.0
@@ -19,10 +18,9 @@ PLAYER_DECEL = 10.0
 PLAYER_TURN_RATE = 150.0
 PLAYER_RADIUS = 0.35
 
-# Sprint (configurables)
 RUN_TIME = 5.0
 RUN_COOLDOWN = 2.0
-RUN_FACTOR = 1.6  # velocidad sprint = PLAYER_MAX_SPEED * RUN_FACTOR
+RUN_FACTOR = 1.6
 
 ASSASSIN_RADIUS = 0.4
 ASSASSIN_HIT_RANGE = 1.1
@@ -46,7 +44,133 @@ def yaw_to_vec(yaw_deg: float) -> Tuple[float, float]:
 def dist_xz(a, b) -> float:
     return math.hypot(a[0]-b[0], a[2]-b[2])
 
-# ---------------- GL-independent data + draw wrappers ----------------
+# ---------------- Rig OBJ por piezas ----------------
+class OBJMesh:
+    def __init__(self, path):
+        self.obj = OBJ(path)
+        self._aabb()
+
+    def _aabb(self):
+        verts = getattr(self.obj, "vertices", [])
+        if not verts:
+            self.aabb_min = [0,0,0]; self.aabb_max = [0,0,0]; return
+        xs=[v[0] for v in verts]; ys=[v[1] for v in verts]; zs=[v[2] for v in verts]
+        self.aabb_min=[min(xs),min(ys),min(zs)]; self.aabb_max=[max(xs),max(ys),max(zs)]
+    @property
+    def height(self): return float(self.aabb_max[1]-self.aabb_min[1])
+    @property
+    def width(self):  return float(self.aabb_max[0]-self.aabb_min[0])
+    def draw(self): self.obj.render()
+
+class Part:
+    def __init__(self, mesh:OBJMesh, pivot_frac=0.5, offset=(0,0,0), rot=(0,0,0)):
+        self.mesh=mesh
+        self.pivot_frac=float(pivot_frac)
+        self.offset=[float(offset[0]), float(offset[1]), float(offset[2])]
+        self.rot=[float(rot[0]), float(rot[1]), float(rot[2])]
+    def _pivot_y(self):
+        return float(self.mesh.aabb_min[1] + self.pivot_frac * self.mesh.height)
+    def draw(self, rx=0, ry=0, rz=0):
+        yp=self._pivot_y()
+        glPushMatrix()
+        glTranslatef(*self.offset)
+        glTranslatef(0, yp, 0)
+        glRotatef(self.rot[0]+rx, 1,0,0)
+        glRotatef(self.rot[1]+ry, 0,1,0)
+        glRotatef(self.rot[2]+rz, 0,0,1)
+        glTranslatef(0,-yp,0)
+        self.mesh.draw()
+        glPopMatrix()
+
+class RigOBJ:
+    """
+    Carga piezas OBJ (.obj+.mtl) y dibuja el rig aplicando swings (brazos/piernas).
+    Expectativa de nombres de archivo en assets_dir: Torso/Cabeza/Brazo_I/Brazo_D/Pierna_I/Pierna_D
+    """
+    def __init__(self, assets_dir:str, target_height=1.8, orient_fix=(0,0,0), tint=(1,1,1)):
+        self.assets_dir = assets_dir
+        self.h = float(target_height)
+        self.orient_fix = tuple(float(a) for a in orient_fix)
+        self.tint = tuple(float(x) for x in tint)
+
+        # Cargar mallas
+        self.torso_m = OBJMesh(f"{assets_dir}/Torso.obj")
+        self.head_m  = OBJMesh(f"{assets_dir}/Cabeza.obj")
+        self.armL_m  = OBJMesh(f"{assets_dir}/Brazo_I.obj")
+        self.armR_m  = OBJMesh(f"{assets_dir}/Brazo_D.obj")
+        self.legL_m  = OBJMesh(f"{assets_dir}/Pierna_I.obj")
+        self.legR_m  = OBJMesh(f"{assets_dir}/Pierna_D.obj")
+
+        # Proporciones como el stickman poligonal original
+        self.leg_len   = self.h * 0.50
+        self.torso_len = self.h * 0.50
+
+        # Escala del torso a la altura objetivo
+        torso_h = max(1e-6, self.torso_m.height)
+        self.model_scale = self.torso_len / torso_h
+        s = self.model_scale
+
+        pelvis_y = self.leg_len
+
+        tmin_y = self.torso_m.aabb_min[1]; tmax_y = self.torso_m.aabb_max[1]
+        torso_y_world = pelvis_y - (tmin_y * s)
+        torso_top = (tmax_y*s) + torso_y_world
+
+        torso_w = max(1e-6, self.torso_m.width * s)
+        arm_gap = 0.03 * self.h
+        off_arm_x = torso_w * 0.5 + arm_gap
+        off_leg_x = min(torso_w * 0.35, 0.12 * self.h)
+
+        aL_max_y = self.armL_m.aabb_max[1]; aR_max_y = self.armR_m.aabb_max[1]
+        off_armL_y = torso_top - (aL_max_y*s); off_armR_y = torso_top - (aR_max_y*s)
+
+        lL_max_y = self.legL_m.aabb_max[1]; lR_max_y = self.legR_m.aabb_max[1]
+        off_legL_y = pelvis_y - (lL_max_y*s); off_legR_y = pelvis_y - (lR_max_y*s)
+
+        h_min_y = self.head_m.aabb_min[1]; head_gap = 0.01*self.h
+        off_head_y = (torso_top + head_gap) - (h_min_y*s)
+
+        def inv(v): return v / s
+
+        self.torso = Part(self.torso_m, pivot_frac=0.5, offset=(0, inv(torso_y_world), 0))
+        self.head  = Part(self.head_m,  pivot_frac=0.0, offset=(0, inv(off_head_y), 0))
+        self.armL  = Part(self.armL_m,  pivot_frac=1.0, offset=(-inv(off_arm_x), inv(off_armL_y), 0))
+        self.armR  = Part(self.armR_m,  pivot_frac=1.0, offset=(+inv(off_arm_x), inv(off_armR_y), 0))
+        self.legL  = Part(self.legL_m,  pivot_frac=1.0, offset=(-inv(off_leg_x), inv(off_legL_y), 0))
+        self.legR  = Part(self.legR_m,  pivot_frac=1.0, offset=(+inv(off_leg_x), inv(off_legR_y), 0))
+
+    def draw(self, anim_phase:float, speed_norm:float):
+        # swings idénticos al stickman poligonal
+        arm_swing = math.sin(anim_phase) * 25.0 * speed_norm
+        leg_swing = math.sin(anim_phase) * 35.0 * speed_norm
+
+        glPushMatrix()
+        # Corrección de ejes si hace falta
+        if any(abs(a) > 1e-6 for a in self.orient_fix):
+            glRotatef(self.orient_fix[0], 1,0,0)
+            glRotatef(self.orient_fix[1], 0,1,0)
+            glRotatef(self.orient_fix[2], 0,0,1)
+        glScalef(self.model_scale, self.model_scale, self.model_scale)
+        glColor3f(*self.tint)
+
+        # bob vertical leve (igual que antes, proporcional a velocidad)
+        bob = 0.015 * speed_norm
+        glTranslatef(0, bob / max(1e-6, self.model_scale), 0)
+
+        # Piernas
+        self.legL.draw(rx=-leg_swing)
+        self.legR.draw(rx=+leg_swing)
+        # Torso
+        self.torso.draw()
+        # Brazos (contrafase)
+        self.armL.draw(rx=+arm_swing)
+        self.armR.draw(rx=-arm_swing)
+        # Cabeza
+        self.head.draw()
+
+        glPopMatrix()
+
+# ---------------- Entidades y lógica (movimiento intacto) ----------------
 @dataclass
 class KeyItem:
     pos: List[float]
@@ -73,7 +197,7 @@ class Tree:
         glPopMatrix()
 
 class Character:
-    def __init__(self, pos=(0.0,0.0,0.0), yaw=0.0):
+    def __init__(self, pos=(0,0,0), yaw=0.0, rig:RigOBJ|None=None):
         self.pos = [pos[0], pos[1], pos[2]]
         self.yaw = yaw
         self.speed = 0.0
@@ -83,12 +207,12 @@ class Character:
         self.turn_rate = PLAYER_TURN_RATE
         self.state = "Idle"
         self.anim_phase = 0.0
-        # Sprint
         self._sprint_time = RUN_TIME
         self._cooldown = 0.0
         self._sprinting = False
+        self.rig = rig   # nuevo: rig OBJ para dibujar
 
-    # --- misma cinemática de traslación/giro ---
+    # Cinématica intacta
     def _apply_motion(self, dt: float):
         sx, cz = yaw_to_vec(self.yaw)
         self.pos[0] += sx * self.speed * dt
@@ -96,13 +220,11 @@ class Character:
         self.pos[0] = clamp(self.pos[0], -WORLD_HALF+1.5, WORLD_HALF-1.5)
         self.pos[2] = clamp(self.pos[2], -WORLD_HALF+1.5, WORLD_HALF-1.5)
 
-    # Máquina de estados de sprint (no altera ecuaciones base)
     def _update_sprint(self, run_pressed: bool, dt: float):
         if self._cooldown > 0.0:
             self._cooldown = max(0.0, self._cooldown - dt)
             if self._cooldown == 0.0:
-                self._sprint_time = RUN_TIME  # recarga al terminar cooldown
-
+                self._sprint_time = RUN_TIME
         if run_pressed and self._cooldown == 0.0 and self._sprint_time > 0.0:
             self._sprinting = True
             self._sprint_time = max(0.0, self._sprint_time - dt)
@@ -112,19 +234,15 @@ class Character:
         else:
             if not run_pressed:
                 self._sprinting = False
-
         self.max_speed = PLAYER_MAX_SPEED * (RUN_FACTOR if self._sprinting else 1.0)
 
     def sprint_status_text(self) -> str:
-        if self._cooldown > 0.0:
-            return f"Sprint CD: {self._cooldown:0.1f}s"
-        if self._sprinting:
-            return f"Sprint: {self._sprint_time:0.1f}s"
+        if self._cooldown > 0.0: return f"Sprint CD: {self._cooldown:0.1f}s"
+        if self._sprinting: return f"Sprint: {self._sprint_time:0.1f}s"
         return f"Sprint listo ({self._sprint_time:0.1f}s)"
 
     def move_update(self, dt: float, forward_intent: int, turning: int, run: bool):
         self._update_sprint(bool(run), dt)
-
         if turning != 0:
             self.state = "Turning"
             self.yaw += turning * self.turn_rate * dt
@@ -139,31 +257,35 @@ class Character:
             else:
                 self.speed = 0.0
                 self.state = "Idle"
-
         self.speed = clamp(self.speed, -self.max_speed, self.max_speed)
         self.yaw = wrap_angle_deg(self.yaw)
         self._apply_motion(dt)
 
     def anim_update(self, dt_anim: float):
-        base_rate = max(0.6, min(2.4, abs(self.speed)))
-        if self._sprinting:
-            base_rate *= 1.30   # animación 30% más rápida mientras corre
-        self.anim_phase = (self.anim_phase + dt_anim * base_rate * 6.0) % (math.tau)
+        base = max(0.6, min(2.4, abs(self.speed)))
+        if self._sprinting: base *= 1.30
+        self.anim_phase = (self.anim_phase + dt_anim * base * 6.0) % (math.tau)
 
     def draw(self, with_knife=False):
         glPushMatrix()
         glTranslatef(self.pos[0], 0.0, self.pos[2])
-        glRotatef(self.yaw, 0, 1, 0)
+        glRotatef(self.yaw, 0,1,0)
         sp_norm = clamp(abs(self.speed)/(PLAYER_MAX_SPEED*RUN_FACTOR), 0.0, 1.0)
-        draw_stickman(self.anim_phase, sp_norm, with_knife=with_knife)
+        if self.rig is not None:
+            self.rig.draw(self.anim_phase, sp_norm)
+        else:
+            # Fallback por si no hay rig (no debería pasar en esta fase)
+            from render_utils import glut_box
+            glColor3f(0.85,0.85,0.9)
+            glScalef(0.5,0.5,0.5); glut_box()
         glPopMatrix()
 
-# --- IA Julia Bridge ---
+# --- IA Julia Bridge (igual; solo usamos estado/pos devueltos) ---
 from ai.ai_bridge import AssassinBrain
 
 class Assassin(Character):
-    def __init__(self, pos=(6.0,0.0,-6.0), yaw=180.0, jl_file: str = ""):
-        super().__init__(pos, yaw)
+    def __init__(self, pos=(6.0,0.0,-6.0), yaw=180.0, jl_file:str="", rig:RigOBJ|None=None):
+        super().__init__(pos, yaw, rig=rig)
         self.brain = AssassinBrain(jl_file, init_pos=pos, yaw=yaw)
         self._ai_state = "MOVE"
 
@@ -174,21 +296,16 @@ class Assassin(Character):
         self.speed = speed
         self._ai_state = self.brain.state()
 
-    def ai_state(self) -> str:
-        return self._ai_state
+    def ai_state(self) -> str: return self._ai_state
 
-    def set_cycles(self, move_cycles: int, rest_cycles: int) -> bool:
-        return self.brain.set_cycles(move_cycles, rest_cycles)
-
-# ---------------- World generators ----------------
+# ---------------- Generadores de mundo ----------------
 def make_forest(seed: int, n: int) -> List[Tree]:
     rng = random.Random(seed)
     out: List[Tree] = []
     for _ in range(n):
         x = rng.uniform(-WORLD_HALF+2.0, WORLD_HALF-2.0)
         z = rng.uniform(-WORLD_HALF+2.0, WORLD_HALF-2.0)
-        if math.hypot(x, z) < 4.0:
-            continue
+        if math.hypot(x, z) < 4.0: continue
         out.append(Tree(x, z, rng.uniform(0.7, 1.3)))
     return out
 
