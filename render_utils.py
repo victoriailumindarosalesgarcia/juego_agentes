@@ -1,6 +1,4 @@
 # render_utils.py
-# OpenGL setup y funciones de dibujo (sin lógica de juego).
-
 import math
 import pygame
 from OpenGL.GL import *
@@ -15,7 +13,6 @@ def quadric():
         gluQuadricNormals(_quadric, GLU_SMOOTH)
     return _quadric
 
-# ---- Primitiva caja ----
 def glut_box():
     glBegin(GL_QUADS)
     glNormal3f( 0, 0, 1)
@@ -32,7 +29,6 @@ def glut_box():
     glVertex3f(-0.5,-0.5,-0.5); glVertex3f(0.5,-0.5,-0.5); glVertex3f(0.5,-0.5,0.5); glVertex3f(-0.5,-0.5,0.5)
     glEnd()
 
-# ---- Piezas de escena ----
 def draw_ground(world_half: float):
     glDisable(GL_LIGHTING)
     glBegin(GL_QUADS)
@@ -74,10 +70,8 @@ def draw_stickman(anim_phase: float, speed_norm: float, with_knife=False):
         glPushMatrix(); glTranslatef(0.0,-0.6,0.0); glRotatef(90,0,1,0); glScalef(0.02,0.02,0.35); glColor3f(0.85,0.85,0.85); glut_box(); glPopMatrix()
     glPopMatrix()
 
-# ---- Cámara y GL setup ----
 def apply_camera(target_pos, target_yaw, cam_dist=8.0, cam_height=2.2):
     tx, _, tz = target_pos
-    # Vector detrás del personaje
     yaw_back = target_yaw + 180.0
     r = math.radians(yaw_back)
     back_x = math.sin(r); back_z = math.cos(r)
@@ -106,8 +100,17 @@ def setup_projection(w: int, h: int):
     gluPerspective(60.0, w/float(h), 0.1, 200.0)
     glMatrixMode(GL_MODELVIEW)
 
-# ---- HUD ----
-def draw_hud(screen, font, time_left: float, keys_collected: int, total_keys: int, state: str, backend: str):
-    text = f"Tiempo: {max(0, int(time_left))}s   Llaves: {keys_collected}/{total_keys}   Estado: {state}   IA: {backend}"
-    surf = font.render(text, True, (230,230,240))
-    screen.blit(surf, (16, 12))
+def draw_hud(screen, font, time_left: float, keys_collected: int, total_keys: int,
+             state: str, backend: str, sprint_text: str = "", ai_state: str = ""):
+    line1 = f"Tiempo: {max(0, int(time_left))}s   Llaves: {keys_collected}/{total_keys}   Estado: {state}"
+    line2 = f"IA: {backend}"
+    if ai_state:
+        line2 += f" [{ai_state}]"
+    if sprint_text:
+        line2 += f"   {sprint_text}"
+
+    surf1 = font.render(line1, True, (230,230,240))
+    surf2 = font.render(line2, True, (200,210,220))
+    screen.blit(surf1, (16, 12))
+    screen.blit(surf2, (16, 38))
+    

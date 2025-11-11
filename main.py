@@ -1,6 +1,4 @@
 # main.py
-# Punto de entrada: loop, input, HUD y orquestación.
-
 import sys, math
 from pathlib import Path
 import pygame
@@ -11,13 +9,17 @@ from game_core import (WORLD_HALF, TREE_COUNT, TREE_SEED, ROUND_TIME,
                        Character, Assassin, make_forest, make_keys_grid, dist_xz, KEY_PICKUP_RADIUS,
                        PLAYER_RADIUS, ASSASSIN_RADIUS, ASSASSIN_HIT_RANGE)
 
-# --- asegurar que 'ai/' sea importable y ruta del .jl ---
+# --- rutas ---
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 JL_FILE = str((ROOT / "ai" / "asesino.jl").resolve())
 
-# ---------------- Ventana/FPS ----------------
+# --- constantes IA (configurables) ---
+IA_MOVE_CYCLES = 5
+IA_REST_CYCLES = 2
+
+# --- ventana/FPS ---
 WIN_W, WIN_H = 1280, 720
 ANIM_FPS = 30.0
 RENDER_FPS = 60.0
@@ -36,6 +38,11 @@ def main():
 
     player = Character(pos=(0.0,0.0,0.0), yaw=0.0)
     assassin = Assassin(pos=(6.0,0.0,-6.0), yaw=180.0, jl_file=JL_FILE)
+    # Intentar fijar ciclos en Julia (opcional)
+    try:
+        assassin.set_cycles(IA_MOVE_CYCLES, IA_REST_CYCLES)
+    except Exception:
+        pass
 
     time_left = ROUND_TIME
     keys_collected = 0
@@ -95,9 +102,11 @@ def main():
         assassin.draw()
 
         backend = assassin.brain.backend_name()
+        ai_state = assassin.ai_state()
         state_text = "GAME OVER: GANASTE" if game_over and win else \
                      "GAME OVER: PERDISTE" if game_over and not win else player.state
-        draw_hud(screen, font, time_left, keys_collected, len(keys), state_text, backend)
+        draw_hud(screen, font, time_left, keys_collected, len(keys), state_text, backend,
+                 sprint_text=player.sprint_status_text(), ai_state=ai_state)
 
         pygame.display.flip()
 
