@@ -2,13 +2,22 @@
 import sys, math, os
 from pathlib import Path
 import pygame
-from pygame.locals import DOUBLEBUF, OPENGL, QUIT, KEYDOWN, K_ESCAPE, K_w, K_a, K_s, K_d, K_LSHIFT
+from pygame.locals import (
+    DOUBLEBUF, OPENGL, QUIT, KEYDOWN, K_ESCAPE, K_w, K_a, K_s, K_d, K_LSHIFT, K_f
+)
 
-from render_utils import setup_gl, setup_projection, apply_camera, draw_ground, draw_hud
-from game_core import (WORLD_HALF, TREE_COUNT, TREE_SEED, ROUND_TIME,
-                       Character, Assassin, RigOBJ, make_forest, make_keys_grid,
-                       dist_xz, KEY_PICKUP_RADIUS, PLAYER_RADIUS, ASSASSIN_RADIUS, ASSASSIN_HIT_RANGE,
-                       OBJMesh, set_key_model)
+from render_utils import (
+    setup_gl, setup_projection, apply_camera,
+    draw_sky_overlay, draw_vignette,
+    draw_blob_shadow, draw_textured_ground, create_procedural_grass, draw_hud,
+    update_flashlight
+)
+from game_core import (
+    WORLD_HALF, TREE_COUNT, TREE_SEED, ROUND_TIME,
+    Character, Assassin, RigOBJ, make_forest, make_keys_grid,
+    dist_xz, KEY_PICKUP_RADIUS, PLAYER_RADIUS, ASSASSIN_RADIUS, ASSASSIN_HIT_RANGE,
+    OBJMesh, set_key_model
+)
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
@@ -32,7 +41,17 @@ RENDER_FPS = 60.0
 
 def main():
     pygame.init()
-    pygame.display.set_caption("juego_agentes — piso visible, OBJ llave")
+    pygame.display.set_caption("juego_agentes — estética pro")
+
+    # Atributos GL (MSAA 4x + depth)
+    try:
+        pygame.display.gl_set_attribute(pygame.GL_MULTISAMPLEBUFFERS, 1)
+        pygame.display.gl_set_attribute(pygame.GL_MULTISAMPLESAMPLES, 4)
+        pygame.display.gl_set_attribute(pygame.GL_DEPTH_SIZE, 24)
+        pygame.display.gl_set_attribute(pygame.GL_DOUBLEBUFFER, 1)
+    except Exception:
+        pass
+
     screen = pygame.display.set_mode((WIN_W, WIN_H), DOUBLEBUF | OPENGL)
     clock = pygame.time.Clock()
     font = pygame.font.SysFont("consolas,monospace", 22)
@@ -66,19 +85,32 @@ def main():
     game_over = False
     win = False
 
+    # Estética
+    grass_tex = create_procedural_grass(tile=128)
+    scene_t = 0.0
+    flashlight_on = False
+
     anim_accum = 0.0
     anim_dt = 1.0 / ANIM_FPS
 
     running = True
     while running:
         dt = clock.tick(RENDER_FPS) / 1000.0
+        scene_t += dt
+
         for e in pygame.event.get():
-            if e.type == QUIT: running = False
-            elif e.type == KEYDOWN and e.key == K_ESCAPE: running = False
+            if e.type == QUIT:
+                running = False
+            elif e.type == KEYDOWN:
+                if e.key == K_ESCAPE:
+                    running = False
+                elif e.key == K_f:
+                    flashlight_on = not flashlight_on
 
         ks = pygame.key.get_pressed()
         forward = (1 if ks[K_w] else 0) + (-1 if ks[K_s] else 0)
-        turn    = (-1 if ks[K_d] else 0) + ( 1 if ks[K_a] else 0)
+        # Tu swap A↔D (más natural)
+        turn    = (1 if ks[K_a] else 0) + (-1 if ks[K_d] else 0)
         run_key = ks[K_LSHIFT]
 
         if not game_over:
@@ -110,24 +142,42 @@ def main():
 
         from OpenGL.GL import glClear, GL_COLOR_BUFFER_BIT, GL_DEPTH_BUFFER_BIT
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+
+        # 0) Cielo 2D con gradiente
+        draw_sky_overlay()
+
+        # 1) Cámara 3D
         apply_camera(tuple(player.pos), player.yaw)
 
-        # Suelo verde (fog desactivado localmente en draw_ground)
-        draw_ground(WORLD_HALF)
+        # 2) Suelo texturizado procedural (tileado)
+        draw_textured_ground(WORLD_HALF, grass_tex, repeat=64)
 
-        # Escena
-        for t in trees: t.draw()
+        # 3) Árboles (con sway suave)
+        for t in trees: t.draw(scene_t)
+
+        # 4) Llaves
         for k in keys:
             if not k.collected: k.draw()
+
+        # 5) Sombras “blob” en piso
+        draw_blob_shadow(player.pos[0],   player.pos[2], radius=0.70, alpha=0.45)
+        draw_blob_shadow(assassin.pos[0], assassin.pos[2], radius=0.70, alpha=0.45)
+
+        # 6) Linterna dinámica (tecla F)
+        update_flashlight(player.pos, player.yaw, flashlight_on)
+
+        # 7) Personajes con outline
         player.draw(with_knife=False)
         assassin.draw()
 
+        # 8) HUD + Vignette
         backend = assassin.brain.backend_name()
         ai_state = assassin.ai_state()
         state_text = "GAME OVER: GANASTE" if game_over and win else \
                      "GAME OVER: PERDISTE" if game_over and not win else player.state
         draw_hud(screen, font, time_left, keys_collected, len(keys), state_text, backend,
                  sprint_text=player.sprint_status_text(), ai_state=ai_state)
+        draw_vignette(intensity=0.18)
 
         pygame.display.flip()
 

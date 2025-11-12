@@ -1,11 +1,10 @@
 # game_core.py
-# Movimiento intacto. Personajes con Rig OBJ por piezas y llave en OBJ.
 import math, random
 from dataclasses import dataclass
 from typing import List, Tuple
 from OpenGL.GL import *
 from OpenGL.GLU import gluCylinder
-from render_utils import draw_key, quadric
+from render_utils import draw_key, quadric, draw_tree, draw_key_halo
 from objloader import OBJ
 
 # ---------------- Config ----------------
@@ -73,7 +72,7 @@ def set_key_model(mesh: OBJMesh | None, target_height: float = 0.5):
     else:
         _KEY_SCALE = float(target_height / mesh.height)
 
-# ---------------- Rig por piezas ----------------
+# ---------------- Rig por piezas + toon outline ----------------
 class Part:
     def __init__(self, mesh:OBJMesh, pivot_frac=0.5, offset=(0,0,0), rot=(0,0,0)):
         self.mesh=mesh
@@ -131,7 +130,9 @@ class RigOBJ:
         lL_max_y = self.legL_m.aabb_max[1]; lR_max_y = self.legR_m.aabb_max[1]
         off_legL_y = pelvis_y - (lL_max_y*s); off_legR_y = pelvis_y - (lR_max_y*s)
 
-        h_min_y = self.head_m.aabb_min[1]; head_gap = 0.01*self.h
+        # Tu ajuste: cabeza asentada fuerte
+        head_gap = -0.05 * self.h
+        h_min_y = self.head_m.aabb_min[1]
         off_head_y = (torso_top + head_gap) - (h_min_y*s)
 
         def inv(v): return v / s
@@ -142,7 +143,13 @@ class RigOBJ:
         self.legL  = Part(self.legL_m,  pivot_frac=1.0, offset=(-inv(off_leg_x), inv(off_legL_y), 0))
         self.legR  = Part(self.legR_m,  pivot_frac=1.0, offset=(+inv(off_leg_x), inv(off_legR_y), 0))
 
-    def draw(self, anim_phase:float, speed_norm:float):
+    def _draw_parts(self, arm_swing, leg_swing):
+        self.legL.draw(rx=-leg_swing); self.legR.draw(rx=+leg_swing)
+        self.torso.draw()
+        self.armL.draw(rx=+arm_swing); self.armR.draw(rx=-arm_swing)
+        self.head.draw()
+
+    def draw(self, anim_phase:float, speed_norm:float, outline:bool=True):
         arm_swing = math.sin(anim_phase) * 25.0 * speed_norm
         leg_swing = math.sin(anim_phase) * 35.0 * speed_norm
         glPushMatrix()
@@ -151,13 +158,22 @@ class RigOBJ:
             glRotatef(self.orient_fix[1], 0,1,0)
             glRotatef(self.orient_fix[2], 0,0,1)
         glScalef(self.model_scale, self.model_scale, self.model_scale)
-        glColor3f(1,1,1)
         bob = 0.015 * speed_norm
         glTranslatef(0, bob / max(1e-6, self.model_scale), 0)
-        self.legL.draw(rx=-leg_swing); self.legR.draw(rx=+leg_swing)
-        self.torso.draw()
-        self.armL.draw(rx=+arm_swing); self.armR.draw(rx=-arm_swing)
-        self.head.draw()
+
+        # Outline pass (silhouette)
+        if outline:
+            glPushAttrib(GL_ENABLE_BIT | GL_POLYGON_BIT | GL_CURRENT_BIT | GL_LIGHTING_BIT | GL_TEXTURE_BIT)
+            glDisable(GL_LIGHTING)
+            glDisable(GL_TEXTURE_2D)
+            glColor3f(0,0,0)
+            glEnable(GL_CULL_FACE); glCullFace(GL_FRONT)
+            glScalef(1.03, 1.03, 1.03)  # leve grosor
+            self._draw_parts(arm_swing, leg_swing)
+            glPopAttrib()
+
+        glColor3f(1,1,1)
+        self._draw_parts(arm_swing, leg_swing)
         glPopMatrix()
 
 # ---------------- Entidades ----------------
@@ -170,36 +186,35 @@ class KeyItem:
         self.yaw = (self.yaw + KEY_ROT_SPEED * dt) % 360.0
     def draw(self):
         if self.collected: return
+        # Halo en piso para legibilidad
+        draw_key_halo(self.pos[0], self.pos[2], outer=0.85)
         glPushMatrix()
         glTranslatef(self.pos[0], 0.5, self.pos[2])
         glRotatef(self.yaw, 0, 1, 0)
+        glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, (0.35, 0.25, 0.05, 1.0))
         if _KEY_MESH is not None:
             glScalef(_KEY_SCALE, _KEY_SCALE, _KEY_SCALE)
             _KEY_MESH.draw()
         else:
-            glColor3f(1.0,0.85,0.2)
-            glScalef(0.2,0.05,0.05)
-            from render_utils import glut_box
-            glut_box()
+            glColor3f(1.0,0.85,0.2); glScalef(0.2,0.05,0.05)
+            from render_utils import glut_box; glut_box()
+        glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, (0.0,0.0,0.0,1.0))
         glPopMatrix()
 
 @dataclass
 class Tree:
     x: float; z: float; scale: float
-    def draw(self):
+    trunk: Tuple[float,float,float]; canopy: Tuple[float,float,float]
+    phase: float
+    def draw(self, t: float = 0.0):
         glPushMatrix()
         glTranslatef(self.x, 0.0, self.z)
-        glScalef(self.scale, self.scale, self.scale)
-        # Tronco
-        glColor3f(0.25,0.18,0.12); glRotatef(-90,1,0,0)
-        gluCylinder(quadric(), 0.15, 0.13, 3.0, 8, 1)
+        sway = math.sin(t*0.6 + self.phase) * 2.5  # grados
+        draw_tree(trunk=self.trunk, canopy=self.canopy, scale=self.scale, sway_deg=sway)
         glPopMatrix()
-        # Copa
-        glPushMatrix()
-        glTranslatef(self.x, 3.0*self.scale, self.z)
-        glColor3f(0.06,0.25,0.08); glRotatef(-90,1,0,0)
-        gluCylinder(quadric(), 1.0*self.scale, 0.0, 2.0*self.scale, 8, 1)
-        glPopMatrix()
+
+# --- IA Julia Bridge ---
+from ai.ai_bridge import AssassinBrain
 
 class Character:
     def __init__(self, pos=(0,0,0), yaw=0.0, rig:RigOBJ|None=None):
@@ -276,14 +291,11 @@ class Character:
         glRotatef(self.yaw, 0,1,0)
         sp_norm = clamp(abs(self.speed)/(PLAYER_MAX_SPEED*RUN_FACTOR), 0.0, 1.0)
         if self.rig is not None:
-            self.rig.draw(self.anim_phase, sp_norm)
+            self.rig.draw(self.anim_phase, sp_norm, outline=True)
         else:
             from render_utils import glut_box
             glColor3f(0.85,0.85,0.9); glScalef(0.5,0.5,0.5); glut_box()
         glPopMatrix()
-
-# --- IA Julia Bridge ---
-from ai.ai_bridge import AssassinBrain
 
 class Assassin(Character):
     def __init__(self, pos=(6.0,0.0,-6.0), yaw=180.0, jl_file:str="", rig:RigOBJ|None=None):
@@ -298,13 +310,20 @@ class Assassin(Character):
     def ai_state(self) -> str: return self._ai_state
 
 # ---------------- Mundo ----------------
+def _vary(color, rng, amt=0.12):
+    return tuple(max(0.0, min(1.0, c * (1.0 + rng.uniform(-amt, amt)))) for c in color)
+
 def make_forest(seed: int, n: int) -> List['Tree']:
     rng = random.Random(seed); out: List[Tree] = []
+    base_trunk = (0.25,0.18,0.12)
+    base_canop = (0.06,0.25,0.08)
     for _ in range(n):
         x = rng.uniform(-WORLD_HALF+2.0, WORLD_HALF-2.0)
         z = rng.uniform(-WORLD_HALF+2.0, WORLD_HALF-2.0)
         if math.hypot(x, z) < 4.0: continue
-        out.append(Tree(x, z, rng.uniform(0.7, 1.3)))
+        scl = rng.uniform(0.7, 1.3)
+        phase = rng.uniform(0, math.tau)
+        out.append(Tree(x, z, scl, _vary(base_trunk, rng), _vary(base_canop, rng), phase))
     return out
 
 def make_keys_grid() -> List[KeyItem]:

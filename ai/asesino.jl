@@ -31,7 +31,7 @@ end
 # -------------------- Parámetros de movimiento -----------------------
 const TURN_RATE  = 120.0   # deg/s
 const ACCEL      = 7.0     # u/s^2
-const MAX_SPEED  = 4.0     # u/s (caminar)
+const MAX_SPEED  = 10.0     # u/s (caminar)
 const WORLD_HALF = 40.0
 
 # -------------------- API de estado ---------------------------------
