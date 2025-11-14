@@ -5,6 +5,93 @@ import pygame
 from OpenGL.GL import *
 from OpenGL.GLU import *
 
+from OpenGL.GL import (
+    glDisable, glEnable, glBlendFunc, glBegin, glEnd, glVertex2f, glColor4f,
+    GL_QUADS, GL_BLEND, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_LIGHTING
+)
+
+class ParticleSystem:
+    """Partículas simples (puntos) para polvo y destellos."""
+    def __init__(self):
+        self.items = []  # cada item: {p:[x,y,z], v:[vx,vy,vz], life, max, size, col:(r,g,b), type:"dust"/"glow"}
+
+    def spawn_dust(self, pos, amount=8):
+        x, y, z = float(pos[0]), float(pos[1]), float(pos[2])
+        for _ in range(int(amount)):
+            ang = random.uniform(0.0, 2.0*math.pi)
+            speed = random.uniform(0.2, 0.8)
+            vx = math.cos(ang)*speed
+            vz = math.sin(ang)*speed
+            vy = random.uniform(0.6, 1.6)
+            life = random.uniform(0.45, 0.80)
+            size = random.uniform(4.0, 8.0)
+            col  = (0.72, 0.62, 0.42)  # arena/tierra
+            self.items.append({"p":[x, y, z], "v":[vx, vy, vz], "life":life, "max":life, "size":size, "col":col, "type":"dust"})
+
+    def spawn_glow_burst(self, pos, amount=16):
+        x, y, z = float(pos[0]), float(pos[1]), float(pos[2])
+        for _ in range(int(amount)):
+            ang = random.uniform(0.0, 2.0*math.pi)
+            speed = random.uniform(0.3, 1.2)
+            vx = math.cos(ang)*speed
+            vz = math.sin(ang)*speed
+            vy = random.uniform(0.8, 1.8)
+            life = random.uniform(0.60, 1.20)
+            size = random.uniform(3.0, 6.0)
+            col  = (1.00, 0.88, 0.20)  # dorado brillante
+            self.items.append({"p":[x, y, z], "v":[vx, vy, vz], "life":life, "max":life, "size":size, "col":col, "type":"glow"})
+
+    def update(self, dt):
+        if not self.items: return
+        gravity = -2.8
+        drag_xy = 0.96
+        new_items = []
+        for it in self.items:
+            it["life"] -= dt
+            if it["life"] <= 0.0:
+                continue
+            v = it["v"]; p = it["p"]
+            # gravedad más suave en glow
+            g_factor = 0.4 if it["type"] == "dust" else 0.2
+            v[1] += gravity * g_factor * dt
+            p[0] += v[0]*dt; p[1] += v[1]*dt; p[2] += v[2]*dt
+            v[0] *= drag_xy; v[2] *= drag_xy; v[1] *= 0.98
+            if p[1] < 0.02:
+                p[1] = 0.02
+                v[1] *= -0.25
+                v[0] *= 0.60; v[2] *= 0.60
+            new_items.append(it)
+        # cap para no crecer infinito
+        if len(new_items) > 2000:
+            new_items = new_items[-2000:]
+        self.items = new_items
+
+    def draw(self):
+        if not self.items: return
+        glDisable(GL_LIGHTING)
+        glEnable(GL_BLEND)
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+
+        glPointSize(6.0)
+        glBegin(GL_POINTS)
+        for it in self.items:
+            t = it["life"] / it["max"]
+            if t <= 0.0: 
+                continue
+            alpha = max(0.0, min(1.0, t))
+            alpha = alpha * alpha  # ease-out
+            if it["type"] == "glow":
+                alpha = alpha*0.9 + 0.1
+            r, g, b = it["col"]
+            glColor4f(r, g, b, alpha)
+            x, y, z = it["p"]
+            glVertex3f(x, y, z)
+        glEnd()
+
+        glDisable(GL_BLEND)
+        glEnable(GL_LIGHTING)
+
+
 # ===============================
 #      Núcleo GL / Utilidades
 # ===============================
@@ -47,6 +134,64 @@ def _pop_ortho():
     glEnable(GL_DEPTH_TEST)
     glMatrixMode(GL_MODELVIEW); glPopMatrix()
     glMatrixMode(GL_PROJECTION); glPopMatrix()
+
+# Cache simple de estrellas para no recalcular cada frame
+_STAR_CACHE = None
+
+def draw_moon_and_stars(t: float, star_count: int = 120):
+    """Dibuja estrellas (twinkle) y una luna en overlay 2D."""
+    vp = _push_ortho()         # devuelve (x, y, w, h)
+    W, H = vp[2], vp[3]
+
+    global _STAR_CACHE
+    if (_STAR_CACHE is None) or (len(_STAR_CACHE) != star_count):
+        import random
+        rnd = random.Random(12345)  # determinista
+        # (x, y, brillo_base)
+        _STAR_CACHE = [(rnd.uniform(0, W), rnd.uniform(0, H*0.7), rnd.uniform(0.6, 1.0))
+                       for _ in range(star_count)]
+
+    glDisable(GL_LIGHTING)
+    glEnable(GL_BLEND)
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+
+    # Estrellas como puntos con parpadeo suave
+    glPointSize(2.0)
+    glBegin(GL_POINTS)
+    import math
+    for i, (sx, sy, base) in enumerate(_STAR_CACHE):
+        tw = 0.6 + 0.4 * (0.5 + 0.5 * math.sin(t*0.8 + i*3.17))
+        a = 0.5 * base * tw
+        glColor4f(1.0, 1.0, 1.0, a)
+        glVertex2f(sx, sy)
+    glEnd()
+
+    # Luna (disco) + pequeña sombra para simular creciente
+    mx, my = int(W*0.84), int(H*0.78)
+    r = int(min(W, H) * 0.06)
+    steps = 36
+
+    # Disco principal
+    glBegin(GL_TRIANGLE_FAN)
+    glColor4f(1.0, 0.98, 0.90, 0.95)
+    glVertex2f(mx, my)
+    for k in range(steps+1):
+        ang = 2*math.pi*k/steps
+        glVertex2f(mx + r*math.cos(ang), my + r*math.sin(ang))
+    glEnd()
+
+    # Sombra superpuesta (ligero offset) para dar forma de luna creciente
+    glBegin(GL_TRIANGLE_FAN)
+    glColor4f(0.0, 0.0, 0.0, 0.40)
+    glVertex2f(mx + r*0.35, my)
+    for k in range(steps+1):
+        ang = 2*math.pi*k/steps
+        glVertex2f(mx + r*0.35 + r*math.cos(ang), my + r*math.sin(ang))
+    glEnd()
+
+    _pop_ortho()
+    glDisable(GL_BLEND)
+
 
 # ===============================
 #           Tipografías
@@ -553,20 +698,30 @@ def _slider_row(label, norm01, value_txt, x, y, w, h, active=False):
     if light_on: glEnable(GL_LIGHTING)
     draw_text2d(value_txt, bx+bw+12, y+int(h*0.65), size=20, color=(0.92,0.96,1.0))
 
-def draw_options_panel(turn_factor: float, brightness: float, sfx_volume: float, selected_idx: int):
+# --- PATCH B: render_utils.py (reemplazar draw_options_panel) ---
+def draw_options_panel(turn_factor: float, brightness: float, sfx_volume: float, selected_idx: int, player_skin: str):
     vp = _push_ortho(); W, H = vp[2], vp[3]
-    bw, bh = int(W*0.58), int(H*0.62)
+    bw, bh = int(W*0.58), int(H*0.66)
     bx, by = (W-bw)//2, (H-bh)//2
     draw_panel2d(bx, by, bw, bh, alpha=0.50)
     draw_text2d("Opciones", W//2, by+56, size=42, color=(1.0,0.94,0.60), align="center")
-    draw_text2d("← / → para ajustar   •   Enter/Esc para volver", W//2, by+92, size=16, color=(0.82,0.90,0.98), align="center")
+    draw_text2d("↑/↓ para mover • ←/→ para ajustar • Enter/Esc para volver", W//2, by+92, size=16, color=(0.82,0.90,0.98), align="center")
+
     row_h = 62
     _slider_row("Sensibilidad de giro", (turn_factor-0.5)/(2.0-0.5), f"{turn_factor:0.2f}x", bx+26, by+138, bw-52, row_h, active=(selected_idx==0))
     _slider_row("Brillo / Iluminación", (brightness-0.8)/(1.3-0.8), f"{brightness:0.2f}", bx+26, by+138+row_h+12, bw-52, row_h, active=(selected_idx==1))
     _slider_row("Volumen SFX", sfx_volume, f"{int(sfx_volume*100)}%", bx+26, by+138+(row_h+12)*2, bw-52, row_h, active=(selected_idx==2))
-    col = (1.0,0.96,0.88) if selected_idx==3 else (0.86,0.90,0.96)
-    draw_text2d("Volver", W//2, by+138+(row_h+12)*3 + 28, size=26, color=col, align="center")
+
+    # Fila nueva: Personaje (ciclo con ←/→)
+    y_skin = by+138+(row_h+12)*3
+    draw_panel2d(bx+26, y_skin, bw-52, row_h, alpha=0.34 if selected_idx!=3 else 0.50)
+    draw_text2d("Personaje", bx+42, y_skin+int(row_h*0.65), size=22, color=(1,0.95,0.85) if selected_idx==3 else (0.86,0.90,0.96))
+    draw_text2d(player_skin, bx+bw-52-140, y_skin+int(row_h*0.65), size=22, color=(0.92,0.96,1.0), align="right")
+
+    col = (1.0,0.96,0.88) if selected_idx==4 else (0.86,0.90,0.96)
+    draw_text2d("Volver", W//2, y_skin + row_h + 28, size=26, color=col, align="center")
     _pop_ortho()
+
 
 # ===============================
 #        Brillo global
@@ -577,3 +732,133 @@ def set_ambient_brightness(brightness: float):
            min(1.0, base[1]*brightness),
            min(1.0, base[2]*brightness), 1.0)
     glLightModelfv(GL_LIGHT_MODEL_AMBIENT, amb)
+
+# --- PATCH R1: render_utils.py ---
+# Dinámica simple de brillo/nubosidad/niebla en función del tiempo (t en segundos)
+def env_brightness_and_fog(t: float):
+    """
+    Devuelve (brightness_factor, fog_density).
+    - brightness_factor ~ [0.90, 1.10]
+    - fog_density ~ [0.012, 0.030] (más densa cuando está oscuro)
+    """
+    # s oscila entre 0 y 1
+    s = 0.5 * (1.0 + math.sin(t * 0.25))
+    brightness = 0.90 + 0.20 * s          # 0.90 .. 1.10
+    fog = 0.012 + (1.0 - s) * 0.018       # 0.030 en “noche”, 0.012 en “día”
+    return brightness, fog
+
+    # --- PATCH RENDER_UTILS: imports requeridos (si faltan) ---
+
+
+# --- PATCH RENDER_UTILS: función nueva ---
+def set_ambient_brightness(factor: float):
+    """
+    Ajusta la luz ambiental global del fixed-function pipeline y armoniza el color de la niebla.
+    factor: multiplicador de brillo (por ejemplo cfg['brightness'] * dyn_bright).
+    """
+    # clamp defensivo
+    b = max(0.1, min(2.0, float(factor)))
+
+    # Luz ambiental base (gris oscuro) escalada por b
+    base = 0.12
+    amb = min(1.0, base * b)
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, (amb, amb, amb, 1.0))
+
+    # Color de niebla acorde (ligeramente más claro que la ambient)
+    fog = min(1.0, amb * 1.2)
+    glFogfv(GL_FOG_COLOR, (fog, fog, fog, 1.0))
+
+def apply_camera(target_pos, yaw_deg, dist=6.0, height=2.2, pitch_deg=15.0):
+    """
+    Coloca una cámara en tercera persona, detrás del jugador.
+    - target_pos: (x, y, z) del jugador
+    - yaw_deg: rumbo del jugador en grados (0 = +Z)
+    - dist/height: offset de cámara
+    """
+    tx, ty, tz = float(target_pos[0]), float(target_pos[1]), float(target_pos[2])
+    yaw = math.radians(yaw_deg)
+
+    # Vector "atrás" respecto al yaw del jugador
+    back_x = math.sin(yaw)
+    back_z = math.cos(yaw)
+
+    # Posición de cámara: detrás y arriba
+    cx = tx - dist * back_x
+    cz = tz - dist * back_z
+    cy = ty + height
+
+    # Punto de mira: ligeramente por delante y a la altura del torso
+    fx = -back_x
+    fz = -back_z
+    look_x = tx + 0.6 * fx
+    look_z = tz + 0.6 * fz
+    look_y = ty + 0.9
+
+    glMatrixMode(GL_MODELVIEW)
+    glLoadIdentity()
+    gluLookAt(cx, cy, cz, look_x, look_y, look_z, 0.0, 1.0, 0.0)
+
+def draw_sprint_bar(frac: float, cd_frac: float, is_running: bool, x: int, y: int, w: int, h: int):
+    """
+    Barra de sprint con overlay de cooldown:
+    - frac     ∈ [0..1]: energía disponible
+    - cd_frac  ∈ [0..1]: cooldown restante (pinta rojo de derecha a izquierda)
+    - is_running: cambia el color del fill para dar “feedback”
+    - x,y,w,h: posición/tamaño en píxeles (coordenadas de pantalla)
+    """
+    def _clamp(v, a=0.0, b=1.0):
+        return a if v < a else (b if v > b else v)
+
+    frac    = _clamp(float(frac))
+    cd_frac = _clamp(float(cd_frac))
+
+    vp = _push_ortho()
+    glDisable(GL_LIGHTING)
+    glEnable(GL_BLEND)
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+
+    # Fondo
+    glColor4f(0.05, 0.06, 0.08, 0.55)
+    glBegin(GL_QUADS)
+    glVertex2f(x, y);         glVertex2f(x+w, y)
+    glVertex2f(x+w, y+h);     glVertex2f(x, y+h)
+    glEnd()
+
+    # Relleno de sprint
+    fill_w = int(w * frac)
+    if fill_w > 0:
+        c = (0.30, 0.85, 1.00, 0.95) if is_running else (0.55, 0.90, 1.00, 0.85)
+        glColor4f(*c)
+        glBegin(GL_QUADS)
+        glVertex2f(x, y);           glVertex2f(x+fill_w, y)
+        glVertex2f(x+fill_w, y+h);  glVertex2f(x, y+h)
+        glEnd()
+
+    # Overlay de cooldown (rojo, de derecha a izquierda)
+    cd_w = int(w * cd_frac)
+    if cd_w > 0:
+        glColor4f(1.00, 0.35, 0.35, 0.35)
+        glBegin(GL_QUADS)
+        glVertex2f(x+w-cd_w, y);    glVertex2f(x+w, y)
+        glVertex2f(x+w, y+h);       glVertex2f(x+w-cd_w, y+h)
+        glEnd()
+
+    # Borde sutil
+    glColor4f(1, 1, 1, 0.10)
+    glBegin(GL_QUADS)
+    # top
+    glVertex2f(x, y);         glVertex2f(x+w, y)
+    glVertex2f(x+w, y+1);     glVertex2f(x, y+1)
+    # bottom
+    glVertex2f(x, y+h-1);     glVertex2f(x+w, y+h-1)
+    glVertex2f(x+w, y+h);     glVertex2f(x, y+h)
+    # left
+    glVertex2f(x, y);         glVertex2f(x+1, y)
+    glVertex2f(x+1, y+h);     glVertex2f(x, y+h)
+    # right
+    glVertex2f(x+w-1, y);     glVertex2f(x+w, y)
+    glVertex2f(x+w, y+h);     glVertex2f(x+w-1, y+h)
+    glEnd()
+
+    glDisable(GL_BLEND)
+    _pop_ortho()

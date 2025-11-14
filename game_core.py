@@ -62,6 +62,28 @@ def set_key_model(mesh, target_height: float = 0.5):
     _KEY_MESH = mesh
     _KEY_SCALE = 1.0 if mesh is None or mesh.height <= 1e-6 else float(target_height / mesh.height)
 
+# --- PATCH A: game_core.py (añadir tras set_key_model) ---
+_TREE_MESH = None
+_TREE_SCALE = 1.0
+_HOUSE_MESH = None
+_HOUSE_SCALE = 1.0
+
+def set_tree_model(mesh, target_height: float = 4.8):
+    global _TREE_MESH, _TREE_SCALE
+    _TREE_MESH = mesh
+    if mesh is None or mesh.height <= 1e-6:
+        _TREE_SCALE = 1.0
+    else:
+        _TREE_SCALE = float(target_height / mesh.height)
+
+def set_house_model(mesh, target_height: float = 2.6):
+    global _HOUSE_MESH, _HOUSE_SCALE
+    _HOUSE_MESH = mesh
+    if mesh is None or mesh.height <= 1e-6:
+        _HOUSE_SCALE = 1.0
+    else:
+        _HOUSE_SCALE = float(target_height / mesh.height)
+
 # =============== Rig por piezas ===========
 class Part:
     def __init__(self, mesh:OBJMesh, pivot_frac=0.5, offset=(0,0,0), rot=(0,0,0)):
@@ -165,8 +187,14 @@ class Tree:
     trunk: Tuple[float,float,float]; canopy: Tuple[float,float,float]; phase: float
     def draw(self, t: float = 0.0):
         glPushMatrix(); glTranslatef(self.x, 0.0, self.z)
-        sway = math.sin(t*0.6 + self.phase) * 2.5
-        draw_tree(trunk=self.trunk, canopy=self.canopy, scale=self.scale, sway_deg=sway)
+        if _TREE_MESH is not None:
+            sway = math.sin(t*0.6 + self.phase) * 2.5
+            glRotatef(sway, 0, 0, 1)
+            glScalef(_TREE_SCALE*self.scale, _TREE_SCALE*self.scale, _TREE_SCALE*self.scale)
+            _TREE_MESH.draw()
+        else:
+            sway = math.sin(t*0.6 + self.phase) * 2.5
+            draw_tree(trunk=self.trunk, canopy=self.canopy, scale=self.scale, sway_deg=sway)
         glPopMatrix()
 
 # -------------- Casa --------------
@@ -174,7 +202,13 @@ class Tree:
 class House:
     x: float; z: float; w: float = 3.0; d: float = 3.0; h: float = 2.2; entry_half: float = 1.8
     def draw(self):
-        glPushMatrix(); glTranslatef(self.x, 0.0, self.z); draw_house_unit(self.w, self.h, self.d); glPopMatrix()
+        glPushMatrix(); glTranslatef(self.x, 0.0, self.z)
+        if _HOUSE_MESH is not None:
+            glScalef(_HOUSE_SCALE, _HOUSE_SCALE, _HOUSE_SCALE)
+            _HOUSE_MESH.draw()
+        else:
+            draw_house_unit(self.w, self.h, self.d)
+        glPopMatrix()
     def inside_entry(self, pos) -> bool:
         return (abs(pos[0] - self.x) <= self.entry_half) and (abs(pos[2] - self.z) <= self.entry_half)
 
