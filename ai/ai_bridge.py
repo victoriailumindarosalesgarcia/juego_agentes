@@ -3,7 +3,7 @@ from __future__ import annotations
 import os, math
 from typing import Tuple
 
-ASSASSIN_MAX_SPEED = 2.0
+ASSASSIN_MAX_SPEED = 4.0
 ASSASSIN_RUN_SPEED = 3.0
 ASSASSIN_ACCEL     = 7.0
 ASSASSIN_TURN_RATE = 120.0
